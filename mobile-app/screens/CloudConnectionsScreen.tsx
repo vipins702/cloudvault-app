@@ -165,25 +165,26 @@ export default function CloudConnectionsScreen() {
   };
 
   const cloudProviders = [
-    { 
-      id: 'google-photos', name: 'Google Photos', icon: 'logo-google', color: '#4285F4', 
-      desc: 'Sync your Google Photos library', authType: 'oauth' 
+    {
+      id: 'google-photos', name: 'Google Photos', icon: 'logo-google', color: '#4285F4',
+      desc: 'Sync your Google Photos library', authType: 'oauth'
     },
-    { 
-      id: 'google-drive', name: 'Google Drive', icon: 'logo-google', color: '#0F9D58', 
-      desc: 'Backup files to Google Drive', authType: 'coming_soon' 
+    {
+      id: 'cloudinary', name: 'Cloudinary', icon: 'cloud-upload-outline', color: '#3448C5',
+      desc: 'Media optimization & global CDN', authType: 'api',
+      fields: [
+        { id: 'cloudName', label: 'Cloud Name', secure: false },
+        { id: 'apiKey', label: 'API Key', secure: false },
+        { id: 'apiSecret', label: 'API Secret', secure: true }
+      ]
     },
-    { 
-      id: 'dropbox', name: 'Dropbox', icon: 'logo-dropbox', color: '#0061FF', 
-      desc: 'Sync with Dropbox workspace', authType: 'coming_soon' 
-    },
-    { 
-      id: 'vercel-blob', name: 'Vercel Blob', icon: 'triangle', color: '#ffffff', 
+    {
+      id: 'vercel-blob', name: 'Vercel Blob', icon: 'triangle', color: '#ffffff',
       desc: 'Enterprise high-speed storage', authType: 'api',
       fields: [{ id: 'token', label: 'Vercel API Token', secure: true }]
     },
-    { 
-      id: 'aws-s3', name: 'Amazon S3', icon: 'logo-amazon', color: '#FF9900', 
+    {
+      id: 'aws-s3', name: 'Amazon S3', icon: 'logo-amazon', color: '#FF9900',
       desc: 'Secure industrial storage', authType: 'api',
       fields: [
         { id: 'accessKeyId', label: 'Access Key ID', secure: false },
@@ -192,9 +193,17 @@ export default function CloudConnectionsScreen() {
         { id: 'region', label: 'Region (e.g., us-east-1)', secure: false }
       ]
     },
-    { 
-      id: 'icloud', name: 'Apple iCloud', icon: 'cloud-done-outline', color: '#ffffff', 
-      desc: 'Native iOS photo backup', authType: 'coming_soon' 
+    {
+      id: 'google-drive', name: 'Google Drive', icon: 'logo-google', color: '#0F9D58',
+      desc: 'Backup files to Google Drive', authType: 'coming_soon'
+    },
+    {
+      id: 'dropbox', name: 'Dropbox', icon: 'logo-dropbox', color: '#0061FF',
+      desc: 'Sync with Dropbox workspace', authType: 'coming_soon'
+    },
+    {
+      id: 'icloud', name: 'Apple iCloud', icon: 'cloud-done-outline', color: '#ffffff',
+      desc: 'Native iOS photo backup', authType: 'coming_soon'
     },
   ];
 

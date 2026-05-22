@@ -560,6 +560,7 @@ export default function HomeScreen() {
       'google-photos': { color: '#4285F4', letter: 'G' },
       'vercel-blob': { color: '#000', letter: 'V' },
       'aws-s3': { color: '#FF9900', letter: 'S' },
+      'cloudinary': { color: '#3448C5', letter: 'C' },
       'icloud': { color: '#999', letter: 'i' },
     };
     return map[provider] || { color: '#3b82f6', letter: '?' };
@@ -806,14 +807,26 @@ export default function HomeScreen() {
                 style={[styles.filterChip, selectedProviderFilter === p && styles.filterChipActive]}
                 onPress={() => setSelectedProviderFilter(p)}
               >
-                <Ionicons 
-                  name={p === 'aws-s3' ? 'logo-amazon' : p === 'google-photos' ? 'logo-google' : p === 'google-drive' ? 'logo-google' : p === 'dropbox' ? 'logo-dropbox' : 'triangle'} 
-                  size={14} 
-                  color={selectedProviderFilter === p ? '#fff' : '#64748b'} 
+                <Ionicons
+                  name={
+                    p === 'aws-s3' ? 'logo-amazon' :
+                    p === 'google-photos' ? 'logo-google' :
+                    p === 'google-drive' ? 'logo-google' :
+                    p === 'dropbox' ? 'logo-dropbox' :
+                    p === 'cloudinary' ? 'cloud-upload-outline' :
+                    'triangle'
+                  }
+                  size={14}
+                  color={selectedProviderFilter === p ? '#fff' : '#64748b'}
                   style={{ marginRight: 6 }}
                 />
                 <Text style={[styles.filterChipText, selectedProviderFilter === p && styles.filterChipTextActive]}>
-                  {p === 'aws-s3' ? 'AWS S3' : p === 'google-photos' ? 'Photos' : p === 'google-drive' ? 'Drive' : p === 'dropbox' ? 'Dropbox' : 'Vercel'}
+                  {p === 'aws-s3' ? 'AWS S3' :
+                   p === 'google-photos' ? 'Photos' :
+                   p === 'google-drive' ? 'Drive' :
+                   p === 'dropbox' ? 'Dropbox' :
+                   p === 'cloudinary' ? 'Cloudinary' :
+                   'Vercel'}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -1098,13 +1111,21 @@ export default function HomeScreen() {
                     style={[styles.providerBtn, targetProvider === p && styles.providerBtnActive]}
                     onPress={() => setTargetProvider(p)}
                   >
-                    <Ionicons 
-                      name={p === 'aws-s3' ? 'logo-amazon' : p === 'google-photos' ? 'logo-google' : 'triangle'} 
-                      size={20} 
-                      color={targetProvider === p ? '#fff' : '#64748b'} 
+                    <Ionicons
+                      name={
+                        p === 'aws-s3' ? 'logo-amazon' :
+                        p === 'google-photos' ? 'logo-google' :
+                        p === 'cloudinary' ? 'cloud-upload-outline' :
+                        'triangle'
+                      }
+                      size={20}
+                      color={targetProvider === p ? '#fff' : '#64748b'}
                     />
                     <Text style={[styles.providerText, targetProvider === p && styles.providerTextActive]}>
-                      {p === 'aws-s3' ? 'AWS S3' : p === 'google-photos' ? 'Google Photos' : 'Vercel Blob'}
+                      {p === 'aws-s3' ? 'AWS S3' :
+                       p === 'google-photos' ? 'Google Photos' :
+                       p === 'cloudinary' ? 'Cloudinary' :
+                       'Vercel Blob'}
                     </Text>
                   </TouchableOpacity>
                 ))
@@ -1209,13 +1230,21 @@ export default function HomeScreen() {
                   style={[styles.providerBtn, transferTargetProvider === p && styles.providerBtnActive]}
                   onPress={() => setTransferTargetProvider(p)}
                 >
-                  <Ionicons 
-                    name={p === 'aws-s3' ? 'logo-amazon' : p === 'google-photos' ? 'logo-google' : 'triangle'} 
-                    size={20} 
-                    color={transferTargetProvider === p ? '#fff' : '#64748b'} 
+                  <Ionicons
+                    name={
+                      p === 'aws-s3' ? 'logo-amazon' :
+                      p === 'google-photos' ? 'logo-google' :
+                      p === 'cloudinary' ? 'cloud-upload-outline' :
+                      'triangle'
+                    }
+                    size={20}
+                    color={transferTargetProvider === p ? '#fff' : '#64748b'}
                   />
                   <Text style={[styles.providerText, transferTargetProvider === p && styles.providerTextActive]}>
-                    {p === 'aws-s3' ? 'AWS S3' : p === 'google-photos' ? 'Photos' : 'Vercel'}
+                    {p === 'aws-s3' ? 'AWS S3' :
+                     p === 'google-photos' ? 'Photos' :
+                     p === 'cloudinary' ? 'Cloudinary' :
+                     'Vercel'}
                   </Text>
                 </TouchableOpacity>
               ))}

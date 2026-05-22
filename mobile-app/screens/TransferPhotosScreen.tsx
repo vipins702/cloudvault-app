@@ -180,7 +180,9 @@ export default function TransferPhotosScreen() {
                         </View>
                       )}
                       <View style={styles.fileProviderBadge}>
-                        <Text style={styles.fileProviderText}>{item.provider === 'vercel-blob' ? 'V' : 'S'}</Text>
+                        <Text style={styles.fileProviderText}>
+                          {item.provider === 'vercel-blob' ? 'V' : item.provider === 'google-photos' ? 'G' : item.provider === 'cloudinary' ? 'C' : 'S'}
+                        </Text>
                       </View>
                     </TouchableOpacity>
                   )}
@@ -209,13 +211,25 @@ export default function TransferPhotosScreen() {
                     style={[styles.providerBtn, targetProvider === p && styles.providerBtnActive]}
                     onPress={() => setTargetProvider(p)}
                   >
-                    <Ionicons 
-                      name={p === 'aws-s3' ? 'logo-amazon' : p === 'google-photos' ? 'logo-google' : p === 'google-drive' ? 'logo-google' : p === 'dropbox' ? 'logo-dropbox' : 'triangle'} 
-                      size={20} 
-                      color={targetProvider === p ? '#fff' : '#64748b'} 
+                    <Ionicons
+                      name={
+                        p === 'aws-s3' ? 'logo-amazon' :
+                        p === 'google-photos' ? 'logo-google' :
+                        p === 'google-drive' ? 'logo-google' :
+                        p === 'dropbox' ? 'logo-dropbox' :
+                        p === 'cloudinary' ? 'cloud-upload-outline' :
+                        'triangle'
+                      }
+                      size={20}
+                      color={targetProvider === p ? '#fff' : '#64748b'}
                     />
                     <Text style={[styles.providerText, targetProvider === p && styles.providerTextActive]}>
-                      {p === 'aws-s3' ? 'AWS S3' : p === 'google-photos' ? 'Google Photos' : p === 'google-drive' ? 'Google Drive' : p === 'dropbox' ? 'Dropbox' : 'Vercel Blob'}
+                      {p === 'aws-s3' ? 'AWS S3' :
+                       p === 'google-photos' ? 'Google Photos' :
+                       p === 'google-drive' ? 'Google Drive' :
+                       p === 'dropbox' ? 'Dropbox' :
+                       p === 'cloudinary' ? 'Cloudinary' :
+                       'Vercel Blob'}
                     </Text>
                   </TouchableOpacity>
                 ))
@@ -268,8 +282,28 @@ export default function TransferPhotosScreen() {
               </View>
 
               <View style={styles.cloudNode}>
-                <View style={[styles.iconBox, { backgroundColor: targetProvider === 'aws-s3' ? '#FF990020' : '#3b82f620' }]}>
-                  <Ionicons name={targetProvider === 'aws-s3' ? 'logo-amazon' : 'triangle'} size={24} color={targetProvider === 'aws-s3' ? '#FF9900' : '#fff'} />
+                <View style={[styles.iconBox, {
+                  backgroundColor:
+                    targetProvider === 'aws-s3' ? '#FF990020' :
+                    targetProvider === 'cloudinary' ? '#3448C520' :
+                    targetProvider === 'google-photos' ? '#4285F420' :
+                    '#3b82f620'
+                }]}>
+                  <Ionicons
+                    name={
+                      targetProvider === 'aws-s3' ? 'logo-amazon' :
+                      targetProvider === 'cloudinary' ? 'cloud-upload-outline' :
+                      targetProvider === 'google-photos' ? 'logo-google' :
+                      'triangle'
+                    }
+                    size={24}
+                    color={
+                      targetProvider === 'aws-s3' ? '#FF9900' :
+                      targetProvider === 'cloudinary' ? '#3448C5' :
+                      targetProvider === 'google-photos' ? '#4285F4' :
+                      '#fff'
+                    }
+                  />
                 </View>
                 <Text style={styles.nodeLabel}>DESTINATION</Text>
               </View>

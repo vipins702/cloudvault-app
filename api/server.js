@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { createHash } from 'crypto';
 import { neon } from '@neondatabase/serverless';
 import jwt from 'jsonwebtoken';
 import SaaSVault from './utils/crypto.cjs';
@@ -459,8 +460,11 @@ app.post('/api/files/upload', authenticateToken, async (req, res) => {
         body: buffer
       });
       
-      if (!uploadBytesRes.ok) throw new Error('Google Photos raw upload failed');
-      const uploadToken = await uploadBytesRes.text();
+      if (!uploadBytesRes.ok) {
+        const errText = await uploadBytesRes.text();
+        throw new Error(`Google Photos raw upload failed (${uploadBytesRes.status}): ${errText.substring(0, 300)}`);
+      }
+      const uploadToken = (await uploadBytesRes.text()).trim();
 
       console.log(`[UploadEngine] Creating Media Item in Google Photos...`);
       const createItemRes = await fetch('https://photoslibrary.googleapis.com/v1/mediaItems:batchCreate', {
@@ -472,22 +476,58 @@ app.post('/api/files/upload', authenticateToken, async (req, res) => {
         body: JSON.stringify({
           newMediaItems: [{
             description: fileName,
-            simpleMediaItem: { uploadToken }
+            simpleMediaItem: { fileName, uploadToken }
           }]
         })
       });
 
-      if (!createItemRes.ok) throw new Error('Google Photos media item creation failed');
-      const createData = await createItemRes.json();
-      
-      if (!createData.newMediaItemResults || !createData.newMediaItemResults[0].mediaItem) {
-        throw new Error('Google Photos returned empty results');
+      if (!createItemRes.ok) {
+        const errText = await createItemRes.text();
+        throw new Error(`Google Photos media item creation failed (${createItemRes.status}): ${errText.substring(0, 300)}`);
       }
-      
-      const mediaItem = createData.newMediaItemResults[0].mediaItem;
+      const createData = await createItemRes.json();
+
+      const itemResult = createData.newMediaItemResults?.[0];
+      if (!itemResult?.mediaItem) {
+        const statusMsg = itemResult?.status ? JSON.stringify(itemResult.status) : 'empty results';
+        throw new Error(`Google Photos returned no media item: ${statusMsg}`);
+      }
+
+      const mediaItem = itemResult.mediaItem;
       newUrl = mediaItem.baseUrl;
       newKey = mediaItem.id;
       console.log(`[UploadEngine] Successfully uploaded to Google Photos: ${newKey}`);
+    } else if (targetProviderId === 'cloudinary') {
+      const creds = JSON.parse(targetConn.credentials_encrypted);
+      const { cloudName, apiKey, apiSecret } = creds;
+      if (!cloudName || !apiKey || !apiSecret) throw new Error('Cloudinary credentials incomplete');
+
+      const timestamp = Math.floor(Date.now() / 1000);
+      const paramsToSign = `timestamp=${timestamp}${apiSecret}`;
+      const signature = createHash('sha1').update(paramsToSign).digest('hex');
+
+      const formData = new FormData();
+      const fileBlob = new Blob([buffer], { type: contentType || 'application/octet-stream' });
+      formData.append('file', fileBlob, fileName);
+      formData.append('api_key', apiKey);
+      formData.append('timestamp', String(timestamp));
+      formData.append('signature', signature);
+      if (folder) formData.append('folder', folder);
+
+      console.log(`[UploadEngine] Uploading to Cloudinary cloud: ${cloudName}...`);
+      const uploadRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
+        method: 'POST',
+        body: formData
+      });
+
+      if (!uploadRes.ok) {
+        const errText = await uploadRes.text();
+        throw new Error(`Cloudinary upload failed (${uploadRes.status}): ${errText.substring(0, 300)}`);
+      }
+      const uploadData = await uploadRes.json();
+      newUrl = uploadData.secure_url;
+      newKey = uploadData.public_id;
+      console.log(`[UploadEngine] Successfully uploaded to Cloudinary: ${newKey}`);
     } else {
       throw new Error(`Upload to ${targetProviderId} not yet implemented on master backend`);
     }
@@ -705,6 +745,9 @@ app.post('/api/files/transfer', authenticateToken, async (req, res) => {
       const sourceResponse = await fetch(file.storage_url);
       if (!sourceResponse.ok) continue;
 
+      // 3b. Buffer the source once so any provider can consume it
+      const sourceBuffer = Buffer.from(await sourceResponse.arrayBuffer());
+
       // 4. Upload to Target Provider
       if (targetProviderId === 'vercel-blob') {
         let creds;
@@ -713,13 +756,13 @@ app.post('/api/files/transfer', authenticateToken, async (req, res) => {
         } catch (e) {
           continue;
         }
-        
+
         const rawToken = creds.token || '';
         const match = rawToken.match(/(vercel_blob_[a-zA-Z0-9_]+)/);
         const token = match ? match[1] : rawToken.trim();
 
         const pathname = newFolder ? `${newFolder}/${file.name}` : file.name;
-        
+
         console.log(`[TransferEngine] Uploading to Vercel Blob as ${pathname}...`);
         const uploadResponse = await fetch(`https://blob.vercel-storage.com/${encodeURIComponent(pathname)}?v=1`, {
           method: 'PUT',
@@ -727,31 +770,26 @@ app.post('/api/files/transfer', authenticateToken, async (req, res) => {
             'Authorization': `Bearer ${token}`,
             'Content-Type': file.content_type || 'application/octet-stream',
           },
-          body: sourceResponse.body,
-          duplex: 'half'
+          body: sourceBuffer
         });
 
-        if (!uploadResponse.ok) continue;
+        if (!uploadResponse.ok) {
+          console.error(`[TransferEngine] Vercel upload failed: ${uploadResponse.status}`);
+          continue;
+        }
         const uploadData = await uploadResponse.json();
         newUrl = uploadData.url;
         newKey = uploadData.pathname;
       } else if (targetProviderId === 'google-photos') {
-        let creds;
-        try {
-          creds = JSON.parse(targetConn.credentials_encrypted);
-        } catch (e) {
-          continue;
-        }
-        
-        const decryptedToken = await getValidGoogleToken(targetConn);
-        if (!decryptedToken) {
+        const decryptedToken = await getValidGoogleToken(targetConn).catch(async (e) => {
           await sql`
             INSERT INTO error_logs (id, tenant_id, user_id, action, error_message, metadata)
-            VALUES (${crypto.randomUUID()}, ${tenantId}, ${req.user.id}, 'TRANSFER_FILE', 'Failed to get valid Google token', ${JSON.stringify({ fileId: currentFileId })})
+            VALUES (${crypto.randomUUID()}, ${tenantId}, ${req.user.id}, 'TRANSFER_FILE', ${e.message}, ${JSON.stringify({ fileId: currentFileId })})
           `;
-          continue;
-        }
-        
+          return null;
+        });
+        if (!decryptedToken) continue;
+
         console.log(`[TransferEngine] Uploading bytes to Google Photos API...`);
         const uploadBytesRes = await fetch('https://photoslibrary.googleapis.com/v1/uploads', {
           method: 'POST',
@@ -761,58 +799,96 @@ app.post('/api/files/transfer', authenticateToken, async (req, res) => {
             'X-Goog-Upload-Content-Type': file.content_type || 'image/jpeg',
             'X-Goog-Upload-Protocol': 'raw'
           },
-          body: sourceResponse.body,
-          duplex: 'half'
+          body: sourceBuffer
         });
 
         if (!uploadBytesRes.ok) {
           const errText = await uploadBytesRes.text();
           await sql`
             INSERT INTO error_logs (id, tenant_id, user_id, action, error_message, metadata)
-            VALUES (${crypto.randomUUID()}, ${tenantId}, ${req.user.id}, 'TRANSFER_FILE', 'Failed to upload bytes to Google Photos', ${JSON.stringify({ fileId: currentFileId, status: uploadBytesRes.status, error: errText })})
+            VALUES (${crypto.randomUUID()}, ${tenantId}, ${req.user.id}, 'TRANSFER_FILE', 'Failed to upload bytes to Google Photos', ${JSON.stringify({ fileId: currentFileId, status: uploadBytesRes.status, error: errText.substring(0, 500) })})
           `;
           continue;
         }
-        const uploadToken = await uploadBytesRes.text();
-      
-      console.log(`[TransferEngine] Creating Media Item in Google Photos...`);
-      // Step 2: Create media item using Upload Token
-      const createItemRes = await fetch('https://photoslibrary.googleapis.com/v1/mediaItems:batchCreate', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${decryptedToken}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          newMediaItems: [{
-            description: file.name,
-            simpleMediaItem: { uploadToken }
-          }]
-        })
-      });
-      
+        const uploadToken = (await uploadBytesRes.text()).trim();
+
+        console.log(`[TransferEngine] Creating Media Item in Google Photos...`);
+        const createItemRes = await fetch('https://photoslibrary.googleapis.com/v1/mediaItems:batchCreate', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${decryptedToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            newMediaItems: [{
+              description: file.name,
+              simpleMediaItem: { fileName: file.name, uploadToken }
+            }]
+          })
+        });
+
         if (!createItemRes.ok) {
           const errText = await createItemRes.text();
           await sql`
             INSERT INTO error_logs (id, tenant_id, user_id, action, error_message, metadata)
-            VALUES (${crypto.randomUUID()}, ${tenantId}, ${req.user.id}, 'TRANSFER_FILE', 'Failed to create media item in Google Photos', ${JSON.stringify({ fileId: currentFileId, status: createItemRes.status, error: errText })})
+            VALUES (${crypto.randomUUID()}, ${tenantId}, ${req.user.id}, 'TRANSFER_FILE', 'Failed to create media item in Google Photos', ${JSON.stringify({ fileId: currentFileId, status: createItemRes.status, error: errText.substring(0, 500) })})
           `;
           continue;
         }
         const createData = await createItemRes.json();
-        
-        if (!createData.newMediaItemResults || !createData.newMediaItemResults[0].mediaItem) {
-          const itemResult = createData.newMediaItemResults ? createData.newMediaItemResults[0] : null;
+
+        const itemResult = createData.newMediaItemResults?.[0];
+        if (!itemResult?.mediaItem) {
+          const statusMsg = itemResult?.status ? JSON.stringify(itemResult.status) : 'empty results';
           await sql`
             INSERT INTO error_logs (id, tenant_id, user_id, action, error_message, metadata)
-            VALUES (${crypto.randomUUID()}, ${tenantId}, ${req.user.id}, 'TRANSFER_FILE', 'Google Photos API did not return media item', ${JSON.stringify({ fileId: currentFileId, result: itemResult })})
+            VALUES (${crypto.randomUUID()}, ${tenantId}, ${req.user.id}, 'TRANSFER_FILE', 'Google Photos API did not return media item', ${JSON.stringify({ fileId: currentFileId, status: statusMsg })})
           `;
           continue;
         }
-        
-        const mediaItem = createData.newMediaItemResults[0].mediaItem;
-        newUrl = mediaItem.baseUrl; // Google Photos gives a temporary baseUrl that lasts ~60 mins
+
+        const mediaItem = itemResult.mediaItem;
+        newUrl = mediaItem.baseUrl;
         newKey = mediaItem.id;
+      } else if (targetProviderId === 'cloudinary') {
+        let creds;
+        try {
+          creds = JSON.parse(targetConn.credentials_encrypted);
+        } catch (e) {
+          continue;
+        }
+        const { cloudName, apiKey, apiSecret } = creds;
+        if (!cloudName || !apiKey || !apiSecret) continue;
+
+        const timestamp = Math.floor(Date.now() / 1000);
+        const signature = createHash('sha1').update(`timestamp=${timestamp}${apiSecret}`).digest('hex');
+
+        const formData = new FormData();
+        const fileBlob = new Blob([sourceBuffer], { type: file.content_type || 'application/octet-stream' });
+        formData.append('file', fileBlob, file.name);
+        formData.append('api_key', apiKey);
+        formData.append('timestamp', String(timestamp));
+        formData.append('signature', signature);
+        if (newFolder) formData.append('folder', newFolder);
+
+        console.log(`[TransferEngine] Uploading to Cloudinary cloud: ${cloudName}...`);
+        const uploadRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
+          method: 'POST',
+          body: formData
+        });
+
+        if (!uploadRes.ok) {
+          const errText = await uploadRes.text();
+          await sql`
+            INSERT INTO error_logs (id, tenant_id, user_id, action, error_message, metadata)
+            VALUES (${crypto.randomUUID()}, ${tenantId}, ${req.user.id}, 'TRANSFER_FILE', 'Cloudinary upload failed', ${JSON.stringify({ fileId: currentFileId, status: uploadRes.status, error: errText.substring(0, 500) })})
+          `;
+          continue;
+        }
+        const uploadData = await uploadRes.json();
+        newUrl = uploadData.secure_url;
+        newKey = uploadData.public_id;
+        console.log(`[TransferEngine] Successfully transferred to Cloudinary: ${newKey}`);
       } else {
         continue;
       }
