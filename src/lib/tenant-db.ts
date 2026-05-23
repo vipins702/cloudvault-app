@@ -424,9 +424,22 @@ export const db = {
         const rows = await sql`SELECT * FROM storage_connections WHERE tenant_id = ${tenantId}`;
         return rows.map(r => {
           const rec = mapRow<any>(r);
+          let parsedCredentials = {};
+          if (rec.credentialsEncrypted) {
+            try {
+              parsedCredentials = JSON.parse(rec.credentialsEncrypted);
+            } catch (e) {
+              console.warn('[TenantDB] Failed to parse credentialsEncrypted as JSON, treating as raw/encrypted string:', e);
+              if (rec.credentialsEncrypted.includes(':')) {
+                parsedCredentials = { encrypted: rec.credentialsEncrypted };
+              } else {
+                parsedCredentials = { token: rec.credentialsEncrypted };
+              }
+            }
+          }
           return {
             ...rec,
-            credentials: rec.credentialsEncrypted ? JSON.parse(rec.credentialsEncrypted) : {}
+            credentials: parsedCredentials
           };
         }) as StorageConnection[];
       } catch (err) {

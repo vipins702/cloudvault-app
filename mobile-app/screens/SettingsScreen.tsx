@@ -11,7 +11,8 @@ import {
   Modal,
   FlatList,
   Image,
-  TextInput
+  TextInput,
+  Platform
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -92,18 +93,31 @@ export default function SettingsScreen({ onLogout }: any) {
   };
 
   const handleLogout = async () => {
-    Alert.alert('Logout', 'Are you sure?', [
-      { text: 'Cancel', style: 'cancel' },
-      { 
-        text: 'Logout', 
-        style: 'destructive',
-        onPress: async () => {
-          await Storage.removeItem('authToken');
-          await Storage.removeItem('user');
-          if (onLogout) onLogout();
-        }
+    const performLogout = async () => {
+      try {
+        await Storage.removeItem('authToken');
+        await Storage.removeItem('user');
+        if (onLogout) onLogout();
+      } catch (err) {
+        console.error('Logout error:', err);
+        if (onLogout) onLogout();
       }
-    ]);
+    };
+
+    if (Platform.OS === 'web') {
+      if (window.confirm('Are you sure you want to log out?')) {
+        await performLogout();
+      }
+    } else {
+      Alert.alert('Logout', 'Are you sure?', [
+        { text: 'Cancel', style: 'cancel' },
+        { 
+          text: 'Logout', 
+          style: 'destructive',
+          onPress: performLogout
+        }
+      ]);
+    }
   };
 
   const runDuplicateScan = async () => {

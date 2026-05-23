@@ -2,9 +2,10 @@ import React, { useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
   ActivityIndicator, Alert, KeyboardAvoidingView, Platform,
-  StatusBar, ScrollView
+  StatusBar, ScrollView, Modal
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Storage } from '../utils/storage';
 import { BACKEND_URL } from '../utils/constants';
 
@@ -12,6 +13,61 @@ export default function LoginScreen({ onLogin }: { onLogin: () => void }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // QR Code Scanner State
+  const [scannerVisible, setScannerVisible] = useState(false);
+  const [permission, requestPermission] = useCameraPermissions();
+  const [scanProcessed, setScanProcessed] = useState(false);
+
+  const handleQRScan = async (data: string) => {
+    if (scanProcessed) return;
+    setScanProcessed(true);
+
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed.type === 'cloudvault-link' && parsed.token && parsed.user) {
+        await Storage.setItem('authToken', parsed.token);
+        await Storage.setItem('user', JSON.stringify(parsed.user));
+        
+        Alert.alert(
+          'Vault Linked',
+          `Successfully connected to vault as ${parsed.user.name || 'User'}!`,
+          [{ text: 'OK', onPress: () => {
+            setScannerVisible(false);
+            setScanProcessed(false);
+            onLogin();
+          }}]
+        );
+      } else {
+        throw new Error('Invalid vault QR structure.');
+      }
+    } catch (err) {
+      Alert.alert(
+        'Scan Failed',
+        'Could not link session. Please verify you are scanning the desktop CloudVault Link QR code.',
+        [{ text: 'Retry', onPress: () => setScanProcessed(false) }]
+      );
+    }
+  };
+
+  const handleOpenScanner = async () => {
+    if (!permission) {
+      return;
+    }
+    
+    if (!permission.granted) {
+      const result = await requestPermission();
+      if (!result.granted) {
+        Alert.alert(
+          'Camera Access Required',
+          'Camera permission is required to scan the desktop link QR code. Please enable it in system settings.'
+        );
+        return;
+      }
+    }
+    setScanProcessed(false);
+    setScannerVisible(true);
+  };
 
   const handleLogin = async () => {
     if (!email || !password) {
@@ -94,6 +150,48 @@ export default function LoginScreen({ onLogin }: { onLogin: () => void }) {
               <Text style={styles.buttonText}>Authenticate</Text>
             )}
           </TouchableOpacity>
+
+          <TouchableOpacity 
+            style={styles.qrButton} 
+            onPress={handleOpenScanner}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="qr-code-outline" size={20} color="#a855f7" style={{ marginRight: 8 }} />
+            <Text style={styles.qrButtonText}>Link via QR Code</Text>
+          </TouchableOpacity>
+
+          {/* QR Scanner Modal */}
+          <Modal visible={scannerVisible} animationType="slide" transparent={false}>
+            <View style={styles.scannerContainer}>
+              <CameraView
+                style={StyleSheet.absoluteFillObject}
+                facing="back"
+                onBarcodeScanned={({ data }) => {
+                  if (data) handleQRScan(data);
+                }}
+              />
+              {/* Overlay to show scanning area */}
+              <View style={styles.scannerOverlay}>
+                <View style={styles.scannerTargetBox}>
+                  <View style={[styles.corner, styles.topLeft]} />
+                  <View style={[styles.corner, styles.topRight]} />
+                  <View style={[styles.corner, styles.bottomLeft]} />
+                  <View style={[styles.corner, styles.bottomRight]} />
+                </View>
+                <Text style={styles.scannerInstructions}>
+                  Align the desktop QR code inside the box
+                </Text>
+              </View>
+              
+              {/* Cancel button */}
+              <TouchableOpacity 
+                style={styles.closeScannerBtn} 
+                onPress={() => setScannerVisible(false)}
+              >
+                <Ionicons name="close-circle" size={54} color="#fff" />
+              </TouchableOpacity>
+            </View>
+          </Modal>
 
           <View style={styles.demoBox}>
             <Text style={styles.demoText}>Demo: admin@cloudvault.com / admin123</Text>
@@ -255,5 +353,66 @@ const styles = StyleSheet.create({
     flex: 1
   },
   featureHeading: { color: '#fff', fontSize: 15, fontWeight: '700', marginBottom: 4 },
-  featureDesc: { color: '#64748b', fontSize: 12, lineHeight: 16 }
+  featureDesc: { color: '#64748b', fontSize: 12, lineHeight: 16 },
+  
+  // Scanner Styles
+  qrButton: {
+    flexDirection: 'row',
+    borderWidth: 2,
+    borderColor: '#a855f7',
+    padding: 18,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 12,
+    backgroundColor: 'rgba(168, 85, 247, 0.05)'
+  },
+  qrButtonText: { color: '#a855f7', fontSize: 16, fontWeight: 'bold' },
+  scannerContainer: { flex: 1, backgroundColor: '#000', justifyContent: 'center', alignItems: 'center' },
+  scannerOverlay: {
+    position: 'absolute',
+    top: 0, left: 0, right: 0, bottom: 0,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0,0,0,0.5)'
+  },
+  scannerTargetBox: {
+    width: 260,
+    height: 260,
+    position: 'relative',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  corner: {
+    position: 'absolute',
+    width: 30,
+    height: 30,
+    borderColor: '#a855f7',
+  },
+  topLeft: { top: 0, left: 0, borderTopWidth: 5, borderLeftWidth: 5, borderTopLeftRadius: 16 },
+  topRight: { top: 0, right: 0, borderTopWidth: 5, borderRightWidth: 5, borderTopRightRadius: 16 },
+  bottomLeft: { bottom: 0, left: 0, borderBottomWidth: 5, borderLeftWidth: 5, borderBottomLeftRadius: 16 },
+  bottomRight: { bottom: 0, right: 0, borderBottomWidth: 5, borderRightWidth: 5, borderBottomRightRadius: 16 },
+  scannerInstructions: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+    marginTop: 30,
+    textAlign: 'center',
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 20,
+    overflow: 'hidden'
+  },
+  closeScannerBtn: {
+    position: 'absolute',
+    bottom: 50,
+    alignSelf: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    elevation: 8
+  },
 });

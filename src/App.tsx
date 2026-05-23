@@ -15,8 +15,10 @@ import {
   X, Search, LayoutGrid, Image as ImageIcon, Video, Folder,
   Trash2, Upload, Plus, CheckSquare, ChevronLeft,
   ChevronRight, Info, Cloud, HardDrive, Clock, Hash, Eye,
-  LogOut, Sparkles, Download, Move, Menu, Palette, Loader2
+  LogOut, Sparkles, Download, Move, Menu, Palette, Loader2,
+  Smartphone
 } from 'lucide-react';
+import { LinkDeviceModal } from '@/components/LinkDeviceModal';
 import JSZip from 'jszip';
 import {
   validateSession, logout, getPersistedToken, clearPersistedToken,
@@ -124,6 +126,7 @@ export function App() {
   const [moveOpen, setMoveOpen] = useState(false); // For bulk move
   const [brandingOpen, setBrandingOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [isLinkDeviceOpen, setIsLinkDeviceOpen] = useState(false);
 
   // Superadmin
   const [allTenants, setAllTenants] = useState<Tenant[]>([]);
@@ -934,6 +937,9 @@ export function App() {
               </div>
 
               <div className="flex items-center gap-2.5">
+                <button onClick={() => setIsLinkDeviceOpen(true)} className="p-2 text-text-tertiary hover:text-brand-400 hover:bg-brand-500/5 rounded-lg transition-all" title="Link Mobile Device">
+                  <Smartphone className="w-5 h-5" />
+                </button>
                 <button onClick={() => setBrandingOpen(true)} className="p-2 text-text-tertiary hover:text-brand-400 hover:bg-brand-500/5 rounded-lg transition-all" title="Theme Settings">
                   <Palette className="w-5 h-5" />
                 </button>
@@ -1249,6 +1255,13 @@ export function App() {
           onUpdate={(updates) => setBranding(prev => ({ ...prev, ...updates }))}
         />
       )}
+
+      <LinkDeviceModal
+        isOpen={isLinkDeviceOpen}
+        onClose={() => setIsLinkDeviceOpen(false)}
+        token={currentSession?.token || getPersistedToken()}
+        user={currentUser}
+      />
 
       {onboardingOpen && (
         <OnboardingFlow
