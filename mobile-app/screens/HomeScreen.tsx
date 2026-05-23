@@ -24,6 +24,8 @@ import { decode as atob } from 'base-64';
 import { DbService } from '../utils/db';
 import { Storage } from '../utils/storage';
 import { BACKEND_URL } from '../utils/constants';
+import { useNavigation } from '@react-navigation/native';
+import { QueueManager } from '../utils/QueueManager';
 
 function base64ToArrayBuffer(base64: string) {
   const binaryString = atob(base64);
@@ -41,6 +43,7 @@ const GAP = 2;
 const ITEM_SIZE = (width - GAP * (COLUMN_COUNT + 1)) / COLUMN_COUNT;
 
 export default function HomeScreen() {
+  const navigation = useNavigation<any>();
   const [photos, setPhotos] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedPhoto, setSelectedPhoto] = useState<any>(null);
@@ -243,31 +246,34 @@ export default function HomeScreen() {
     if (selectedFileIds.size === 0) return;
     setIsTransferring(true);
     try {
-      const token = await Storage.getItem('authToken');
-      const res = await fetch(`${BACKEND_URL}/api/files/transfer`, {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          fileIds: Array.from(selectedFileIds),
-          targetProviderId: transferTargetProvider
-        })
+      const tasks = Array.from(selectedFileIds).map(id => {
+        const file = photos.find(p => p.id === id);
+        return {
+          id: `${id}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+          fileId: id,
+          fileName: file?.name || 'File',
+          fileSize: file?.size,
+          sourceProvider: file?.provider || 'vercel-blob',
+          targetProvider: transferTargetProvider,
+          status: 'pending' as const,
+          progress: 0,
+          folder: currentPath || ''
+        };
       });
 
-      if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.error || 'Transfer failed');
-      }
+      await QueueManager.addToQueue(tasks);
       
-      Alert.alert('Transfer Success', `Directly moved ${selectedFileIds.size} assets to ${transferTargetProvider}.`);
       setIsTransferModalVisible(false);
       setSelectionMode(false);
       setSelectedFileIds(new Set());
-      await loadGallery();
+      
+      Alert.alert(
+        'Queue Active',
+        `Added ${tasks.length} file(s) to the background transfer queue.`,
+        [{ text: 'View Progress', onPress: () => navigation.navigate('Transfer') }]
+      );
     } catch (e: any) {
-      Alert.alert('Transfer Error', e.message);
+      Alert.alert('Queue Error', e.message);
     } finally {
       setIsTransferring(false);
     }
@@ -520,37 +526,43 @@ export default function HomeScreen() {
       return 0;
     });
 
-    // 3. Filter by current path
-    providerFiltered.forEach(p => {
-      const path = p.path || '';
-      if (currentPath) {
-        const prefix = currentPath + '/';
-        if (path.startsWith(prefix)) {
-          const rel = path.slice(prefix.length);
-          const pts = rel.split('/');
+    // 3. Filter by current path (or bypass if global search is active)
+    if (searchQuery.trim()) {
+      providerFiltered.forEach(p => {
+        files.push(p);
+      });
+    } else {
+      providerFiltered.forEach(p => {
+        const path = p.path || '';
+        if (currentPath) {
+          const prefix = currentPath + '/';
+          if (path.startsWith(prefix)) {
+            const rel = path.slice(prefix.length);
+            const pts = rel.split('/');
+            if (pts.length > 1) folders.add(pts[0]);
+            else files.push(p);
+          }
+        } else {
+          const pts = path.split('/');
           if (pts.length > 1) folders.add(pts[0]);
           else files.push(p);
         }
-      } else {
-        const pts = path.split('/');
-        if (pts.length > 1) folders.add(pts[0]);
-        else files.push(p);
-      }
-    });
-    
-    emptyFolders.forEach(path => {
-      if (currentPath) {
-        const prefix = currentPath + '/';
-        if (path.startsWith(prefix)) {
-          const rel = path.slice(prefix.length);
-          const pts = rel.split('/');
+      });
+      
+      emptyFolders.forEach(path => {
+        if (currentPath) {
+          const prefix = currentPath + '/';
+          if (path.startsWith(prefix)) {
+            const rel = path.slice(prefix.length);
+            const pts = rel.split('/');
+            if (pts.length === 1 && pts[0]) folders.add(pts[0]);
+          }
+        } else {
+          const pts = path.split('/');
           if (pts.length === 1 && pts[0]) folders.add(pts[0]);
         }
-      } else {
-        const pts = path.split('/');
-        if (pts.length === 1 && pts[0]) folders.add(pts[0]);
-      }
-    });
+      });
+    }
     
     return { visibleFiles: files, visibleFolders: Array.from(folders).sort() };
   }, [photos, currentPath, selectedProviderFilter, sortOrder, emptyFolders, searchQuery]);
@@ -620,6 +632,12 @@ export default function HomeScreen() {
             {isList && (
               <View style={styles.listDetails}>
                 <Text style={styles.listName} numberOfLines={1}>{item.name}</Text>
+                {searchQuery.trim() && item.path && (
+                  <Text style={styles.listPath}>
+                    <Ionicons name="folder-open-outline" size={11} color="#94a3b8" style={{ marginRight: 3 }} />
+                    {item.path.includes('/') ? item.path.split('/').slice(0, -1).join('/') + '/' : 'Root'}
+                  </Text>
+                )}
                 <Text style={styles.listDate}>
                   {new Date(item.date).toLocaleDateString()} • {item.size ? (item.size / 1024 / 1024).toFixed(2) + ' MB' : ''}
                 </Text>
@@ -1366,6 +1384,7 @@ const styles = StyleSheet.create({
   imageList: { width: 64, height: 64, borderRadius: 8 },
   listDetails: { flex: 1, paddingHorizontal: 12, justifyContent: 'center' },
   listName: { color: '#fff', fontSize: 14, fontWeight: '600', marginBottom: 4 },
+  listPath: { color: '#94a3b8', fontSize: 11, marginBottom: 4, flexDirection: 'row', alignItems: 'center' },
   listDate: { color: '#64748b', fontSize: 12, marginBottom: 8 },
   listBadge: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
   listBadgeText: { color: '#fff', fontSize: 10, fontWeight: 'bold', marginLeft: 4 },
