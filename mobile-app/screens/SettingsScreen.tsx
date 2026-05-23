@@ -10,10 +10,10 @@ import {
   ActivityIndicator,
   Modal,
   FlatList,
-  Image,
   TextInput,
   Platform
 } from 'react-native';
+import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Storage } from '../utils/storage';
@@ -367,7 +367,7 @@ export default function SettingsScreen({ onLogout }: any) {
                   activeOpacity={0.8}
                   onPress={() => toggleDuplicateSelection(item.id)}
                 >
-                  <Image source={{ uri: item.storage_url }} style={styles.duplicateImg} />
+                  <Image source={{ uri: item.storage_url }} style={styles.duplicateImg} contentFit="cover" transition={200} />
                   <View style={styles.duplicateInfo}>
                     <Text style={styles.duplicateName} numberOfLines={1}>{item?.name}</Text>
                     <Text style={styles.duplicateSize}>{(item?.size_bytes ? item.size_bytes / 1024 / 1024 : 0).toFixed(2)} MB</Text>

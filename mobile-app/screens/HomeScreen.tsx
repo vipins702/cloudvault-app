@@ -4,7 +4,6 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  Image,
   TouchableOpacity,
   Dimensions,
   ActivityIndicator,
@@ -15,6 +14,7 @@ import {
   ScrollView,
   TextInput
 } from 'react-native';
+import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -24,7 +24,7 @@ import { decode as atob } from 'base-64';
 import { DbService } from '../utils/db';
 import { Storage } from '../utils/storage';
 import { BACKEND_URL } from '../utils/constants';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { QueueManager } from '../utils/QueueManager';
 
 function base64ToArrayBuffer(base64: string) {
@@ -91,10 +91,15 @@ export default function HomeScreen() {
   const [isTransferring, setIsTransferring] = useState(false);
 
   useEffect(() => {
-    loadGallery();
-    fetchProviders();
     loadUser();
   }, []);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      loadGallery();
+      fetchProviders();
+    }, [])
+  );
 
   const loadUser = async () => {
     const userStr = await Storage.getItem('user');
@@ -617,6 +622,8 @@ export default function HomeScreen() {
               <Image 
                 source={{ uri: item.url }} 
                 style={[styles.image, isList && styles.imageList, isSelected && { opacity: 0.6 }]} 
+                contentFit="cover"
+                transition={200}
               />
             ) : (
               <View style={[styles.image, isList && styles.imageList, styles.docPlaceholder, isSelected && { opacity: 0.6 }]}>
@@ -881,7 +888,7 @@ export default function HomeScreen() {
                 setViewTab('photos');
               }}
             >
-              <Image source={{ uri: item.cover_url }} style={styles.albumCover} />
+              <Image source={{ uri: item.cover_url }} style={styles.albumCover} contentFit="cover" transition={200} />
               <View style={styles.albumInfo}>
                 <Text style={styles.albumName}>{item.name}</Text>
                 <Text style={styles.albumCount}>{item.count} items</Text>
@@ -978,7 +985,8 @@ export default function HomeScreen() {
             <Image 
               source={{ uri: selectedPhoto?.url }} 
               style={styles.fullImage} 
-              resizeMode="contain"
+              contentFit="contain"
+              transition={200}
             />
 
             {/* Next Button */}
@@ -1110,6 +1118,8 @@ export default function HomeScreen() {
               <Image 
                 source={{ uri: selectedFile.uri }} 
                 style={styles.uploadPreview} 
+                contentFit="cover"
+                transition={200}
               />
             ) : selectedFile ? (
               <View style={[styles.uploadPreview, styles.docPlaceholder]}>
@@ -1199,7 +1209,7 @@ export default function HomeScreen() {
                   </View>
                   {group.map((file: any) => (
                     <View key={file.id} style={styles.dupItem}>
-                      <Image source={{ uri: file.storage_url }} style={styles.dupItemImg} />
+                       <Image source={{ uri: file.storage_url }} style={styles.dupItemImg} contentFit="cover" transition={200} />
                       <View style={styles.dupItemInfo}>
                         <Text style={styles.dupItemName} numberOfLines={1}>{file.name}</Text>
                         <Text style={styles.dupItemMeta}>{file.folder || 'Root'}</Text>
