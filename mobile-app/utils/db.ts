@@ -4,12 +4,13 @@ import { BACKEND_URL } from './constants';
 
 export const DbService = {
   // NEW: Pure Proxy fetch from Backend
-  fetchUnifiedGallery: async () => {
+  fetchUnifiedGallery: async (sync: boolean = false) => {
     try {
       const token = await Storage.getItem('authToken');
       if (!token) return [];
 
-      const response = await fetch(`${BACKEND_URL}/api/cloud/photos`, {
+      const url = `${BACKEND_URL}/api/cloud/photos${sync ? '?sync=true' : ''}`;
+      const response = await fetch(url, {
         headers: {
           'Authorization': `Bearer ${token}`
         }

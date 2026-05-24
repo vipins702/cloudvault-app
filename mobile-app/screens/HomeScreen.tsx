@@ -12,12 +12,46 @@ import {
   Platform,
   Alert,
   ScrollView,
-  TextInput
+  TextInput,
+  Image as RNImage
 } from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+
+const SafeImage = ({ source, style, contentFit, transition, ...rest }: any) => {
+  const uri = typeof source === 'object' ? source.uri : source;
+
+  if (Platform.OS === 'web') {
+    const objectFit = contentFit === 'contain' ? 'contain' : 'cover';
+    const flatStyle = StyleSheet.flatten(style) || {};
+    return (
+      <img 
+        src={uri} 
+        style={{
+          width: flatStyle.width || '100%',
+          height: flatStyle.height || '100%',
+          borderRadius: flatStyle.borderRadius || 0,
+          objectFit: objectFit as any,
+          opacity: flatStyle.opacity !== undefined ? flatStyle.opacity : 1,
+        }}
+        alt=""
+        {...rest}
+      />
+    );
+  }
+
+  return (
+    <Image 
+      source={{ uri }} 
+      style={style} 
+      contentFit={contentFit}
+      transition={transition}
+      {...rest}
+    />
+  );
+};
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { decode as atob } from 'base-64';
@@ -96,7 +130,8 @@ export default function HomeScreen() {
 
   useFocusEffect(
     React.useCallback(() => {
-      loadGallery();
+      loadGallery(false, false);
+      loadGallery(true, true);
       fetchProviders();
     }, [])
   );
@@ -455,17 +490,17 @@ export default function HomeScreen() {
     }
   };
 
-  const loadGallery = async () => {
-    setLoading(true);
+  const loadGallery = async (sync: boolean = false, silent: boolean = false) => {
+    if (!silent) setLoading(true);
     setSelectionMode(false);
     setSelectedFileIds(new Set());
     try {
-      const data = await DbService.fetchUnifiedGallery();
+      const data = await DbService.fetchUnifiedGallery(sync);
       setPhotos(data);
     } catch (e) {
       console.error('Gallery Load Error:', e);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -619,7 +654,7 @@ export default function HomeScreen() {
         ) : (
           <View style={[styles.photoContent, isList && styles.photoContentList]}>
             {item.name?.toLowerCase().match(/\.(jpg|jpeg|png|gif|webp)$/) || item.contentType?.startsWith('image/') ? (
-              <Image 
+              <SafeImage 
                 source={{ uri: item.url }} 
                 style={[styles.image, isList && styles.imageList, isSelected && { opacity: 0.6 }]} 
                 contentFit="cover"
@@ -785,7 +820,7 @@ export default function HomeScreen() {
               >
                 <Ionicons name={viewMode === 'grid' ? 'grid' : 'list'} size={18} color="#94a3b8" />
               </TouchableOpacity>
-              <TouchableOpacity onPress={loadGallery} style={styles.actionBtn}>
+              <TouchableOpacity onPress={() => loadGallery(true, false)} style={styles.actionBtn}>
                 <Ionicons name="refresh" size={18} color="#94a3b8" />
               </TouchableOpacity>
               <TouchableOpacity style={styles.actionBtn} onPress={() => setIsSearchActive(!isSearchActive)}>
@@ -888,7 +923,7 @@ export default function HomeScreen() {
                 setViewTab('photos');
               }}
             >
-              <Image source={{ uri: item.cover_url }} style={styles.albumCover} contentFit="cover" transition={200} />
+              <SafeImage source={{ uri: item.cover_url }} style={styles.albumCover} contentFit="cover" transition={200} />
               <View style={styles.albumInfo}>
                 <Text style={styles.albumName}>{item.name}</Text>
                 <Text style={styles.albumCount}>{item.count} items</Text>
@@ -982,7 +1017,7 @@ export default function HomeScreen() {
               </TouchableOpacity>
             )}
 
-            <Image 
+            <SafeImage 
               source={{ uri: selectedPhoto?.url }} 
               style={styles.fullImage} 
               contentFit="contain"
@@ -1115,7 +1150,7 @@ export default function HomeScreen() {
             </View>
 
             {selectedFile && selectedFile.isImage ? (
-              <Image 
+              <SafeImage 
                 source={{ uri: selectedFile.uri }} 
                 style={styles.uploadPreview} 
                 contentFit="cover"
@@ -1209,7 +1244,7 @@ export default function HomeScreen() {
                   </View>
                   {group.map((file: any) => (
                     <View key={file.id} style={styles.dupItem}>
-                       <Image source={{ uri: file.storage_url }} style={styles.dupItemImg} contentFit="cover" transition={200} />
+                       <SafeImage source={{ uri: file.storage_url }} style={styles.dupItemImg} contentFit="cover" transition={200} />
                       <View style={styles.dupItemInfo}>
                         <Text style={styles.dupItemName} numberOfLines={1}>{file.name}</Text>
                         <Text style={styles.dupItemMeta}>{file.folder || 'Root'}</Text>
@@ -1388,7 +1423,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center', alignItems: 'center' 
   },
   folderName: { color: '#64748b', fontSize: 11, fontWeight: '700', marginTop: 6 },
-  photoContent: { flex: 1, position: 'relative' },
+  photoContent: { width: '100%', height: '100%', position: 'relative' },
   photoContentList: { flexDirection: 'row', alignItems: 'center' },
   image: { width: '100%', height: '100%' },
   imageList: { width: 64, height: 64, borderRadius: 8 },

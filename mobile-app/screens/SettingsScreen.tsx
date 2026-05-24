@@ -11,13 +11,47 @@ import {
   Modal,
   FlatList,
   TextInput,
-  Platform
+  Platform,
+  Image as RNImage
 } from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Storage } from '../utils/storage';
 import { BACKEND_URL } from '../utils/constants';
+
+const SafeImage = ({ source, style, contentFit, transition, ...rest }: any) => {
+  const uri = typeof source === 'object' ? source.uri : source;
+
+  if (Platform.OS === 'web') {
+    const objectFit = contentFit === 'contain' ? 'contain' : 'cover';
+    const flatStyle = StyleSheet.flatten(style) || {};
+    return (
+      <img 
+        src={uri} 
+        style={{
+          width: flatStyle.width || '100%',
+          height: flatStyle.height || '100%',
+          borderRadius: flatStyle.borderRadius || 0,
+          objectFit: objectFit as any,
+          opacity: flatStyle.opacity !== undefined ? flatStyle.opacity : 1,
+        }}
+        alt=""
+        {...rest}
+      />
+    );
+  }
+
+  return (
+    <Image 
+      source={{ uri }} 
+      style={style} 
+      contentFit={contentFit}
+      transition={transition}
+      {...rest}
+    />
+  );
+};
 
 export default function SettingsScreen({ onLogout }: any) {
   const [notifications, setNotifications] = useState(true);
@@ -367,7 +401,7 @@ export default function SettingsScreen({ onLogout }: any) {
                   activeOpacity={0.8}
                   onPress={() => toggleDuplicateSelection(item.id)}
                 >
-                  <Image source={{ uri: item.storage_url }} style={styles.duplicateImg} contentFit="cover" transition={200} />
+                  <SafeImage source={{ uri: item.storage_url }} style={styles.duplicateImg} contentFit="cover" transition={200} />
                   <View style={styles.duplicateInfo}>
                     <Text style={styles.duplicateName} numberOfLines={1}>{item?.name}</Text>
                     <Text style={styles.duplicateSize}>{(item?.size_bytes ? item.size_bytes / 1024 / 1024 : 0).toFixed(2)} MB</Text>

@@ -208,13 +208,14 @@ export const db = {
     if (sql) {
       // Upsert
       await sql`
-        INSERT INTO files (id, tenant_id, name, storage_key, storage_url, size_bytes, content_type, width, height, folder, metadata, uploaded_at, uploaded_by)
+        INSERT INTO files (id, tenant_id, connection_id, name, storage_key, storage_url, size_bytes, content_type, width, height, folder, metadata, uploaded_at, uploaded_by)
         VALUES (
-          ${file.id}, ${file.tenantId}, ${file.name}, ${file.storageKey}, ${file.storageUrl}, 
+          ${file.id}, ${file.tenantId}, ${file.connectionId || null}, ${file.name}, ${file.storageKey}, ${file.storageUrl}, 
           ${file.sizeBytes}, ${file.contentType}, ${file.width || null}, ${file.height || null}, 
           ${file.folder || '/'}, ${JSON.stringify(file.metadata)}, ${file.uploadedAt}, ${file.uploadedBy || userId || null}
         )
         ON CONFLICT (tenant_id, storage_key) DO UPDATE SET
+          connection_id = EXCLUDED.connection_id,
           storage_url = EXCLUDED.storage_url,
           size_bytes = EXCLUDED.size_bytes,
           content_type = EXCLUDED.content_type,
