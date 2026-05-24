@@ -33,6 +33,60 @@ const getRedirectUri = (req) => {
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
+// --- VERCEL BLOB CORS PROXY ROUTE ---
+app.all('/api/vercel-blob*', async (req, res) => {
+  try {
+    const pathSuffix = req.path.replace(/^\/api\/vercel-blob/, '');
+    const queryString = new URLSearchParams(req.query).toString();
+    const targetUrl = `https://blob.vercel-storage.com${pathSuffix}${queryString ? '?' + queryString : ''}`;
+
+    console.log(`[Proxy] Forwarding ${req.method} request to Vercel Blob: ${targetUrl}`);
+
+    const headers = {};
+    const forwardedHeaders = ['authorization', 'x-api-version', 'content-type', 'content-length'];
+    for (const h of forwardedHeaders) {
+      if (req.headers[h]) {
+        headers[h] = req.headers[h];
+      }
+    }
+
+    let body;
+    if (req.method === 'PUT' || req.method === 'POST') {
+      if (req.body && (Buffer.isBuffer(req.body) || typeof req.body === 'string' || Object.keys(req.body).length > 0)) {
+        body = typeof req.body === 'object' && !Buffer.isBuffer(req.body) ? JSON.stringify(req.body) : req.body;
+      } else {
+        body = req;
+      }
+    }
+
+    const response = await fetch(targetUrl, {
+      method: req.method,
+      headers,
+      body,
+      duplex: 'half'
+    });
+
+    res.status(response.status);
+    
+    const responseHeaders = ['content-type', 'x-api-version'];
+    for (const h of responseHeaders) {
+      const val = response.headers.get(h);
+      if (val) res.setHeader(h, val);
+    }
+
+    if (response.headers.get('content-type')?.includes('application/json')) {
+      const json = await response.json();
+      res.json(json);
+    } else {
+      const text = await response.text();
+      res.send(text);
+    }
+  } catch (err) {
+    console.error('[Proxy Error]:', err);
+    res.status(500).json({ error: 'Blob proxy failed: ' + err.message });
+  }
+});
+
 // --- STATIC FILES (Privacy Policy, Terms of Service) ---
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -262,7 +316,8 @@ app.get('/api/cloud/photos', authenticateToken, async (req, res) => {
                   },
                 });
                 if (!res.ok) {
-                  console.error(`[Sync] Vercel list failed: ${res.status}`);
+                  const errorText = await res.text();
+                  console.error(`[Sync] Vercel list failed: ${res.status} - ${errorText}`);
                   break;
                 }
                 const data = await res.json();
