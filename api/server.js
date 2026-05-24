@@ -3,7 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createHash } from 'crypto';
+import crypto, { createHash } from 'crypto';
 import { neon } from '@neondatabase/serverless';
 import jwt from 'jsonwebtoken';
 import SaaSVault from './utils/crypto.cjs';
@@ -252,6 +252,112 @@ app.get('/api/cloud/photos', authenticateToken, async (req, res) => {
   try {
     const tenantId = req.user.tenantId;
     if (!tenantId) return res.json([]);
+
+    const shouldSync = req.query.sync === 'true';
+
+    if (shouldSync) {
+      console.log(`[Sync] Triggering storage synchronization for tenant ${tenantId}...`);
+      
+      const connections = await sql`
+        SELECT id, provider, name, credentials_encrypted, folder_path 
+        FROM storage_connections 
+        WHERE tenant_id = ${tenantId} AND is_active = true
+      `;
+
+      for (const conn of connections) {
+        if (conn.provider === 'vercel-blob') {
+          try {
+            const creds = JSON.parse(conn.credentials_encrypted);
+            const rawToken = creds.token || '';
+            const match = rawToken.match(/(vercel_blob_[a-zA-Z0-9_]+)/);
+            const token = match ? match[1] : rawToken.trim();
+
+            if (token) {
+              let cursor;
+              do {
+                const url = new URL('https://blob.vercel-storage.com?v=1');
+                url.searchParams.set('limit', '1000');
+                if (cursor) url.searchParams.set('cursor', cursor);
+                if (conn.folder_path) url.searchParams.set('prefix', conn.folder_path);
+
+                const res = await fetch(url.toString(), {
+                  headers: {
+                    Authorization: `Bearer ${token}`,
+                    'x-api-version': '1',
+                  },
+                });
+                if (!res.ok) {
+                  console.error(`[Sync] Vercel list failed: ${res.status}`);
+                  break;
+                }
+                const data = await res.json();
+                for (const blob of data.blobs || []) {
+                  const pathParts = blob.pathname.split('/').filter(Boolean);
+                  const name = pathParts.pop() || blob.pathname;
+                  const folder = pathParts.length > 0 ? pathParts[0] : (conn.name || 'Root');
+                  
+                  await sql`
+                    INSERT INTO files (
+                      id, tenant_id, connection_id, storage_key, storage_url, 
+                      name, content_type, size_bytes, folder, uploaded_at
+                    )
+                    VALUES (
+                      ${crypto.randomUUID()}, ${tenantId}, ${conn.id}, ${blob.pathname}, ${blob.url},
+                      ${name}, ${blob.contentType || 'application/octet-stream'}, ${blob.size || 0}, ${folder}, ${blob.uploadedAt || new Date().toISOString()}
+                    )
+                    ON CONFLICT (tenant_id, storage_key) DO UPDATE SET
+                      connection_id = EXCLUDED.connection_id,
+                      storage_url = EXCLUDED.storage_url,
+                      content_type = EXCLUDED.content_type,
+                      size_bytes = EXCLUDED.size_bytes,
+                      uploaded_at = EXCLUDED.uploaded_at
+                  `;
+                }
+                cursor = data.cursor;
+              } while (cursor);
+            }
+          } catch (e) {
+            console.error('[Sync] Vercel sync error:', e.message);
+          }
+        } else if (conn.provider === 'google-photos') {
+          try {
+            const decryptedToken = await getValidGoogleToken(conn);
+            if (decryptedToken) {
+              const res = await fetch('https://photoslibrary.googleapis.com/v1/mediaItems?pageSize=100', {
+                headers: {
+                  Authorization: `Bearer ${decryptedToken}`
+                }
+              });
+              if (res.ok) {
+                const data = await res.json();
+                for (const item of data.mediaItems || []) {
+                  const name = item.filename || `${item.id}.jpg`;
+                  const folder = conn.name || 'Google Photos';
+                  
+                  await sql`
+                    INSERT INTO files (
+                      id, tenant_id, connection_id, storage_key, storage_url, 
+                      name, content_type, size_bytes, folder, uploaded_at
+                    )
+                    VALUES (
+                      ${crypto.randomUUID()}, ${tenantId}, ${conn.id}, ${`google-photos/${item.id}`}, ${item.baseUrl},
+                      ${name}, ${item.mimeType || 'image/jpeg'}, 0, ${folder}, ${item.mediaMetadata?.creationTime || new Date().toISOString()}
+                    )
+                    ON CONFLICT (tenant_id, storage_key) DO UPDATE SET
+                      connection_id = EXCLUDED.connection_id,
+                      storage_url = EXCLUDED.storage_url,
+                      content_type = EXCLUDED.content_type,
+                      uploaded_at = EXCLUDED.uploaded_at
+                  `;
+                }
+              }
+            }
+          } catch (e) {
+            console.error('[Sync] Google Photos sync error:', e.message);
+          }
+        }
+      }
+    }
     
     // Fetch all files for this tenant from the DB (Unified View)
     const files = await sql`
@@ -272,6 +378,7 @@ app.get('/api/cloud/photos', authenticateToken, async (req, res) => {
       size: f.size_bytes,
       date: f.uploaded_at,
       type: f.content_type?.startsWith('video') ? 'video' : 'image',
+      contentType: f.content_type || 'application/octet-stream',
       tags: f.tags || []
     }));
 
