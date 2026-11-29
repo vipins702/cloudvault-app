@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "buildCommand": "echo CWD=$(pwd); ls; echo PARENT; ls ..; exit 1",
+  "buildCommand": "cd .. && npm install --no-audit --no-fund && npx vite build --outDir backend/public --emptyOutDir false",
   "rewrites": [
     {
       "source": "/api/(.*)",
@@ -9,10 +9,6 @@
     {
       "source": "/auth/(.*)",
       "destination": "/api/server.js"
-    },
-    {
-      "source": "/((?!api/|auth/|_vercel/|assets/).*)",
-      "destination": "/index.html"
     }
   ],
   "images": {
