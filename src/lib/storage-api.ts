@@ -57,8 +57,12 @@ export async function syncFiles(connection: StorageConnection): Promise<StorageS
     }
 
     console.log('[StorageAPI] Syncing', files.length, 'files for tenant:', connection.tenantId);
-    // Cache files in database
-    await cacheFiles(connection.tenantId, files as any);
+    // Cache files in database. Vercel Blob listings are complete, so stale rows (deleted blobs) are pruned.
+    await cacheFiles(connection.tenantId, files as any, undefined, {
+      connectionId: connection.id,
+      prune: connection.provider === 'vercel-blob' && files.length > 0,
+      prefix: connection.folderPath || '',
+    });
 
     return {
       success: true,
@@ -193,6 +197,7 @@ async function syncVercelBlob(connection: StorageConnection): Promise<StorageFil
         uploadedAt: blob.uploadedAt,
         folder: pathParts.length > 0 ? pathParts[0] : (connection.name || 'Root'), // After pop(), check > 0 for proper folder detection
         tenantId: connection.tenantId,
+        connectionId: connection.id,
         path: blob.pathname, // Ensure path is passed for folder sorting in App.tsx
         storageKey: blob.pathname,
         storageUrl: blob.url,
@@ -204,7 +209,7 @@ async function syncVercelBlob(connection: StorageConnection): Promise<StorageFil
       });
     }
 
-    cursor = data.cursor;
+    cursor = data.hasMore === false ? undefined : data.cursor;
   } while (cursor);
 
   return files;

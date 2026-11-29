@@ -50,8 +50,14 @@ export class SaaSAPI {
   }
 
   private getCredentials(): Record<string, string> {
+    // Connections loaded via getTenantConnections() carry already-decrypted `credentials`;
+    // older call sites pass a record with a JSON `credentialsEncrypted` string.
+    const conn = this.ctx.connection as any;
+    if (conn.credentials && typeof conn.credentials === 'object' && !('encrypted' in conn.credentials)) {
+      return conn.credentials;
+    }
     try {
-      return JSON.parse(this.ctx.connection.credentialsEncrypted);
+      return JSON.parse(conn.credentialsEncrypted);
     } catch {
       return {};
     }
@@ -215,12 +221,16 @@ export class SaaSAPI {
           return { success: false, error: `Provider "${provider}" not supported for delete` };
       }
 
-      await deleteFileRecords(fileIds, this.ctx.tenantId, this.ctx.userId);
-      await this.logAction('DELETE_FILES', fileIds.join(','), { success: true, count: fileIds.length });
+      // Only drop DB rows for files that were really removed from storage; failed ones stay visible.
+      const failedUrls = new Set(result.failed.map(f => f.split(': ')[0]));
+      const removedIds = fileIds.filter((_, i) => !failedUrls.has(urls[i]));
+      await deleteFileRecords(removedIds, this.ctx.tenantId, this.ctx.userId);
+      await this.logAction('DELETE_FILES', `${removedIds.length} files`, { success: result.failed.length === 0, count: removedIds.length, failed: result.failed.length });
 
       return {
-        success: true,
-        data: result,
+        success: removedIds.length > 0 || fileIds.length === 0,
+        data: { ...result, removedIds } as any,
+        error: result.failed.length ? `${result.failed.length} of ${fileIds.length} files could not be deleted: ${result.failed[0].split(': ').slice(1).join(': ')}` : undefined,
         metadata: { provider, tenantId: this.ctx.tenantId, timestamp },
       };
     } catch (error: unknown) {
@@ -465,7 +475,7 @@ export class SaaSAPI {
         });
 
         if (!res.ok) {
-          const err = await res.json();
+          const err = await res.json().catch(() => ({} as any));
           throw new Error(err.error?.message || `HTTP ${res.status}`);
         }
 

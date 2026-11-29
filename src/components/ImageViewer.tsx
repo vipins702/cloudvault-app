@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { X, ChevronLeft, ChevronRight, Download, Trash2, Info, ZoomIn, ZoomOut, Folder, RotateCw } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { Photo } from '@/types/storage';
+import { thumbUrl, viewerUrl, preloadImage } from '@/utils/image';
 
 interface Props {
     images: Photo[];
@@ -17,12 +18,27 @@ export function ImageViewer({ images, initialIndex, onClose, onDelete }: Props) 
     const [isLoaded, setIsLoaded] = useState(false);
     const [slideDirection, setSlideDirection] = useState<'left' | 'right' | null>(null);
 
+    const [useOriginal, setUseOriginal] = useState(false);
+
     const currentImage = images[currentIndex];
+    // Screen-sized optimized version for display (falls back to the original on error); the grid
+    // thumbnail is usually already cached, so it doubles as an instant placeholder.
+    const displaySrc = currentImage ? (useOriginal ? currentImage.src : viewerUrl(currentImage.src)) : '';
+    const placeholderSrc = currentImage ? thumbUrl(currentImage.src) : '';
 
     useEffect(() => {
         setScale(1);
         setIsLoaded(false);
+        setUseOriginal(false);
     }, [currentIndex]);
+
+    // Preload neighbours so next/prev feel instant.
+    useEffect(() => {
+        for (const i of [currentIndex + 1, currentIndex - 1, currentIndex + 2]) {
+            const img = images[i];
+            if (img && img.type === 'image') preloadImage(viewerUrl(img.src));
+        }
+    }, [currentIndex, images]);
 
     const handleNext = useCallback(() => {
         if (currentIndex < images.length - 1) {
@@ -71,7 +87,7 @@ export function ImageViewer({ images, initialIndex, onClose, onDelete }: Props) 
             <div
                 className="absolute inset-0 opacity-20 blur-[80px] scale-110 transition-all duration-700"
                 style={{
-                    backgroundImage: `url(${currentImage.src})`,
+                    backgroundImage: `url("${placeholderSrc}")`,
                     backgroundSize: 'cover',
                     backgroundPosition: 'center',
                 }}
@@ -160,20 +176,30 @@ export function ImageViewer({ images, initialIndex, onClose, onDelete }: Props) 
                     )}
                     style={{ transform: `scale(${scale})` }}
                 >
-                    {/* Loading Spinner */}
+                    {/* Placeholder: cached grid thumbnail, stretched to the same box until the full image is decoded */}
                     {!isLoaded && (
                         <div className="absolute inset-0 flex items-center justify-center">
-                            <div className="w-10 h-10 border-2 border-white/10 border-t-brand-400 rounded-full animate-spin" />
+                            <img
+                                src={placeholderSrc}
+                                alt=""
+                                aria-hidden="true"
+                                className="h-full w-full object-contain rounded-lg blur-sm"
+                                draggable={false}
+                            />
+                            <div className="absolute w-10 h-10 border-2 border-white/10 border-t-brand-400 rounded-full animate-spin" />
                         </div>
                     )}
                     <img
-                        src={currentImage.src}
+                        key={displaySrc}
+                        src={displaySrc}
                         alt={currentImage.name}
+                        decoding="async"
                         className={cn(
-                            "max-h-[85vh] max-w-[90vw] object-contain transition-all duration-500 rounded-lg",
+                            "max-h-[85vh] max-w-[90vw] min-h-[40vh] min-w-[40vw] object-contain transition-opacity duration-300 rounded-lg",
                             isLoaded ? "opacity-100 shadow-[0_0_80px_rgba(0,0,0,0.5)]" : "opacity-0"
                         )}
                         onLoad={() => setIsLoaded(true)}
+                        onError={() => { if (!useOriginal) setUseOriginal(true); }}
                         draggable={false}
                     />
                 </div>
@@ -273,7 +299,7 @@ export function ImageViewer({ images, initialIndex, onClose, onDelete }: Props) 
                                         : "border-transparent opacity-50 hover:opacity-80 hover:border-white/20"
                                 )}
                             >
-                                <img src={img.src} alt="" className="w-full h-full object-cover" />
+                                <img src={thumbUrl(img.src)} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                             </button>
                         );
                     })}

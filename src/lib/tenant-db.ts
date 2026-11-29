@@ -786,6 +786,17 @@ async function decryptCredentials(encryptedStr: string, tenantId: string): Promi
 export const getTenantFiles = db.getTenantFiles.bind(db);
 export const getTenantFileCount = db.getTenantFileCount.bind(db);
 
+/** Every file in the workspace, across all folders (used by the duplicate finder). */
+export const getAllTenantFiles = async (tenantId: string): Promise<FileRecord[]> => {
+  const sql = db.getSql();
+  if (sql) {
+    const rows = await sql`SELECT * FROM files WHERE tenant_id = ${tenantId} ORDER BY uploaded_at DESC`;
+    return rows.map((r: any) => mapRow(r)) as FileRecord[];
+  }
+  const d = await db.getLocalDB();
+  return (await d.getAllFromIndex('files', 'by-tenant', tenantId)) as FileRecord[];
+};
+
 export const getTenantConnections = async (tenantId: string) => {
   const conns = await db.getTenantConnections(tenantId);
   // Decrypt credentials on the fly
@@ -906,18 +917,67 @@ export const createAlbum = async (album: AlbumRecord) => {
 
 export const addFileToAlbum = db.addFileToAlbum;
 
-export const cacheFilesForTenant = async (tenantId: string, files: FileRecord[], userId?: string) => {
+export interface CacheFilesOptions {
+  /** Connection the files were listed from; stored on each row. */
+  connectionId?: string;
+  /**
+   * The listing is the complete contents of the store (under `prefix`): remove cached rows of this
+   * store that are no longer in it, so deleted blobs don't show up as broken tiles.
+   */
+  prune?: boolean;
+  prefix?: string;
+}
+
+export const cacheFilesForTenant = async (tenantId: string, files: FileRecord[], userId?: string, opts: CacheFilesOptions = {}) => {
   const sql = db.getSql();
   if (sql && files.length > 0) {
-    console.log(`[TenantDB] Parallel saving ${files.length} files for tenant ${tenantId}`);
-    // Process in parallel batches of 20 to avoid overwhelming the connection
-    const batchSize = 20;
-    for (let i = 0; i < files.length; i += batchSize) {
-      const batch = files.slice(i, i + batchSize);
-      await Promise.all(batch.map(f => db.saveFile(f, userId).catch(err => {
-        console.error('[TenantDB] Individual file cache failed:', err);
-      })));
+    console.log(`[TenantDB] Bulk saving ${files.length} files for tenant ${tenantId}`);
+    // One multi-row upsert per chunk instead of one round trip (plus an audit row) per file.
+    const CHUNK = 500;
+    for (let i = 0; i < files.length; i += CHUNK) {
+      const chunk = files.slice(i, i + CHUNK);
+      await sql`
+        INSERT INTO files (id, tenant_id, connection_id, storage_key, storage_url, name, content_type, size_bytes, folder, metadata, uploaded_at)
+        SELECT u.id, ${tenantId}, u.connection_id, u.storage_key, u.storage_url, u.name, u.content_type, u.size_bytes, u.folder, u.metadata, u.uploaded_at
+        FROM unnest(
+          ${chunk.map(f => f.id)}::uuid[],
+          ${chunk.map(f => opts.connectionId || f.connectionId || null)}::uuid[],
+          ${chunk.map(f => f.storageKey)}::text[],
+          ${chunk.map(f => f.storageUrl)}::text[],
+          ${chunk.map(f => (f.name || '').slice(0, 500))}::text[],
+          ${chunk.map(f => f.contentType || 'application/octet-stream')}::text[],
+          ${chunk.map(f => f.sizeBytes || 0)}::bigint[],
+          ${chunk.map(f => (f.folder || '/').slice(0, 500))}::text[],
+          ${chunk.map(f => JSON.stringify(f.metadata || {}))}::jsonb[],
+          ${chunk.map(f => f.uploadedAt || new Date().toISOString())}::timestamptz[]
+        ) AS u(id, connection_id, storage_key, storage_url, name, content_type, size_bytes, folder, metadata, uploaded_at)
+        ON CONFLICT (tenant_id, storage_key) DO UPDATE SET
+          connection_id = COALESCE(EXCLUDED.connection_id, files.connection_id),
+          storage_url = EXCLUDED.storage_url,
+          size_bytes = EXCLUDED.size_bytes,
+          content_type = EXCLUDED.content_type,
+          metadata = EXCLUDED.metadata,
+          uploaded_at = EXCLUDED.uploaded_at
+      `;
     }
+
+    let removed = 0;
+    if (opts.prune && opts.connectionId) {
+      const hosts = Array.from(new Set(files.map(f => { try { return new URL(f.storageUrl).host; } catch { return ''; } }).filter(Boolean)));
+      const liveKeys = files.map(f => f.storageKey);
+      const prefix = opts.prefix || '';
+      const deleted = await sql`
+        DELETE FROM files
+        WHERE tenant_id = ${tenantId}
+          AND (connection_id = ${opts.connectionId} OR (connection_id IS NULL AND split_part(storage_url, '/', 3) = ANY(${hosts}::text[])))
+          AND NOT (storage_key = ANY(${liveKeys}::text[]))
+          AND (${prefix} = '' OR storage_key LIKE ${prefix + '%'})
+        RETURNING id
+      `;
+      removed = deleted.length;
+    }
+
+    await logAction(tenantId, userId, 'sync', opts.connectionId || 'storage', { synced: files.length, removed });
   } else {
     for (const f of files) {
       await db.saveFile(f, userId);
@@ -933,6 +993,16 @@ export const addFileRecord = async (file: FileRecord, userId?: string) => {
 };
 
 export const deleteFileRecords = async (ids: string[], tenantId?: string, userId?: string) => {
+  if (ids.length === 0) return;
+  const sql = db.getSql();
+  if (sql && tenantId) {
+    // One statement per chunk instead of a query plus an audit row per file.
+    for (let i = 0; i < ids.length; i += 1000) {
+      await sql`DELETE FROM files WHERE tenant_id = ${tenantId} AND id = ANY(${ids.slice(i, i + 1000)}::uuid[])`;
+    }
+    await logAction(tenantId, userId, 'delete', `${ids.length} files`);
+    return;
+  }
   for (const id of ids) {
     await db.deleteFile(id, tenantId, userId);
   }

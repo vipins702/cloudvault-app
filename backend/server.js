@@ -7,6 +7,7 @@ const path = require('path');
 dotenv.config({ path: path.join(__dirname, '../.env') });
 
 const { neon } = require('@neondatabase/serverless');
+const nodeCrypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const SaaSVault = require('./utils/crypto.cjs');
 const AIService = require('./services/ai-service.cjs');
@@ -141,18 +142,196 @@ const authenticateToken = async (req, res, next) => {
   }
 };
 
+// --- CREDENTIAL DECRYPTION ---
+// The web app (src/lib/tenant-db.ts -> encryptCredentials) stores connection credentials as
+// {"encrypted":"<ivB64>:<cipherB64>"} using AES-256-GCM with a PBKDF2 key derived from the tenant id.
+// Older rows (and the mobile/server link flow) store plain JSON. Handle both.
+const credKeyCache = new Map();
+const parseCreds = (row) => {
+  const raw = row && row.credentials_encrypted;
+  if (!raw) return {};
+  let parsed;
+  try {
+    parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch (e) {
+    return {};
+  }
+  if (!parsed || typeof parsed.encrypted !== 'string') return parsed || {};
+  try {
+    const [ivB64, dataB64] = parsed.encrypted.split(':');
+    let key = credKeyCache.get(row.tenant_id);
+    if (!key) {
+      key = nodeCrypto.pbkdf2Sync(`pixelvault-v1:${row.tenant_id}`, 'salt', 100000, 32, 'sha256');
+      credKeyCache.set(row.tenant_id, key);
+    }
+    const data = Buffer.from(dataB64, 'base64');
+    const decipher = nodeCrypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
+    decipher.setAuthTag(data.subarray(data.length - 16));
+    const plain = Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]);
+    return JSON.parse(plain.toString('utf8'));
+  } catch (e) {
+    console.error(`[Creds] Could not decrypt credentials for connection ${row.id}: ${e.message}`);
+    return {};
+  }
+};
+
+// Tokens are sometimes pasted with surrounding text (e.g. BLOB_READ_WRITE_TOKEN="vercel_blob_rw_...").
+const extractVercelToken = (creds) => {
+  const raw = (creds && creds.token) || '';
+  const match = raw.match(/(vercel_blob_[a-zA-Z0-9_]+)/);
+  return match ? match[1] : raw.trim();
+};
+
+// --- VERCEL BLOB SYNC ---
+// Lists every blob in the store, bulk-upserts them into `files`, then removes cached rows whose blob
+// no longer exists (they render as broken 404 tiles otherwise).
+const syncVercelBlobConnection = async (conn, tenantId) => {
+  const token = extractVercelToken(parseCreds(conn));
+  if (!token) throw new Error('No Vercel Blob token found for this connection');
+
+  const blobs = [];
+  let cursor;
+  do {
+    const url = new URL('https://blob.vercel-storage.com');
+    url.searchParams.set('limit', '1000');
+    if (cursor) url.searchParams.set('cursor', cursor);
+    if (conn.folder_path) url.searchParams.set('prefix', conn.folder_path);
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${token}`, 'x-api-version': '7' },
+    });
+    if (!res.ok) {
+      const errorText = await res.text();
+      throw new Error(`Vercel Blob list failed: ${res.status} - ${errorText.slice(0, 200)}`);
+    }
+    const data = await res.json();
+    blobs.push(...(data.blobs || []));
+    cursor = data.hasMore === false ? undefined : data.cursor;
+  } while (cursor);
+
+  const CHUNK = 500;
+  for (let i = 0; i < blobs.length; i += CHUNK) {
+    const chunk = blobs.slice(i, i + CHUNK);
+    const ids = [], keys = [], urls = [], names = [], types = [], sizes = [], folders = [], dates = [];
+    for (const blob of chunk) {
+      const pathParts = blob.pathname.split('/').filter(Boolean);
+      const name = pathParts.pop() || blob.pathname;
+      ids.push(nodeCrypto.randomUUID());
+      keys.push(blob.pathname);
+      urls.push(blob.url);
+      names.push(name.slice(0, 500));
+      types.push(blob.contentType || guessContentType(name));
+      sizes.push(blob.size || 0);
+      folders.push((pathParts.length > 0 ? pathParts[0] : (conn.name || 'Root')).slice(0, 500));
+      dates.push(blob.uploadedAt || new Date().toISOString());
+    }
+    await sql`
+      INSERT INTO files (id, tenant_id, connection_id, storage_key, storage_url, name, content_type, size_bytes, folder, uploaded_at)
+      SELECT u.id, ${tenantId}, ${conn.id}, u.storage_key, u.storage_url, u.name, u.content_type, u.size_bytes, u.folder, u.uploaded_at
+      FROM unnest(
+        ${ids}::uuid[], ${keys}::text[], ${urls}::text[], ${names}::text[],
+        ${types}::text[], ${sizes}::bigint[], ${folders}::text[], ${dates}::timestamptz[]
+      ) AS u(id, storage_key, storage_url, name, content_type, size_bytes, folder, uploaded_at)
+      ON CONFLICT (tenant_id, storage_key) DO UPDATE SET
+        connection_id = EXCLUDED.connection_id,
+        storage_url = EXCLUDED.storage_url,
+        content_type = EXCLUDED.content_type,
+        size_bytes = EXCLUDED.size_bytes,
+        uploaded_at = EXCLUDED.uploaded_at
+    `;
+  }
+
+  // Prune only after a complete listing, and only rows that belong to this store
+  // (same connection, or legacy rows with no connection_id that point at this store's host).
+  let removed = 0;
+  if (blobs.length > 0) {
+    const hosts = [...new Set(blobs.map(b => new URL(b.url).host))];
+    const liveKeys = blobs.map(b => b.pathname);
+    const prefix = conn.folder_path || '';
+    const deleted = await sql`
+      DELETE FROM files
+      WHERE tenant_id = ${tenantId}
+        AND (connection_id = ${conn.id} OR (connection_id IS NULL AND split_part(storage_url, '/', 3) = ANY(${hosts}::text[])))
+        AND NOT (storage_key = ANY(${liveKeys}::text[]))
+        AND (${prefix} = '' OR storage_key LIKE ${prefix + '%'})
+      RETURNING id
+    `;
+    removed = deleted.length;
+  }
+
+  await sql`UPDATE storage_connections SET last_sync_at = NOW() WHERE id = ${conn.id}`;
+  console.log(`[Sync] Vercel Blob ${conn.id}: ${blobs.length} blobs synced, ${removed} stale rows removed`);
+  return { connectionId: conn.id, provider: 'vercel-blob', total: blobs.length, removed };
+};
+
+const guessContentType = (name) => {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  const map = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', avif: 'image/avif', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
+  return map[ext] || 'application/octet-stream';
+};
+
+const syncGooglePhotosConnection = async (conn, tenantId) => {
+  const accessToken = await getValidGoogleToken(conn);
+  if (!accessToken) return { connectionId: conn.id, provider: 'google-photos', total: 0 };
+  const res = await fetch('https://photoslibrary.googleapis.com/v1/mediaItems?pageSize=100', {
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  if (!res.ok) throw new Error(`Google Photos list failed: ${res.status}`);
+  const data = await res.json();
+  const items = data.mediaItems || [];
+  for (const item of items) {
+    const name = item.filename || `${item.id}.jpg`;
+    const folder = conn.name || 'Google Photos';
+    await sql`
+      INSERT INTO files (
+        id, tenant_id, connection_id, storage_key, storage_url,
+        name, content_type, size_bytes, folder, uploaded_at
+      )
+      VALUES (
+        ${nodeCrypto.randomUUID()}, ${tenantId}, ${conn.id}, ${`google-photos/${item.id}`}, ${item.baseUrl},
+        ${name}, ${item.mimeType || 'image/jpeg'}, 0, ${folder}, ${item.mediaMetadata?.creationTime || new Date().toISOString()}
+      )
+      ON CONFLICT (tenant_id, storage_key) DO UPDATE SET
+        connection_id = EXCLUDED.connection_id,
+        storage_url = EXCLUDED.storage_url,
+        content_type = EXCLUDED.content_type,
+        uploaded_at = EXCLUDED.uploaded_at
+    `;
+  }
+  return { connectionId: conn.id, provider: 'google-photos', total: items.length };
+};
+
+// Syncs every active connection for a tenant. Errors are collected per connection, never thrown.
+const syncTenantStorage = async (tenantId) => {
+  const connections = await sql`
+    SELECT id, tenant_id, provider, name, credentials_encrypted, folder_path
+    FROM storage_connections
+    WHERE tenant_id = ${tenantId} AND is_active = true
+  `;
+  const results = [];
+  for (const conn of connections) {
+    try {
+      if (conn.provider === 'vercel-blob') results.push(await syncVercelBlobConnection(conn, tenantId));
+      else if (conn.provider === 'google-photos') results.push(await syncGooglePhotosConnection(conn, tenantId));
+    } catch (e) {
+      console.error(`[Sync] ${conn.provider} (${conn.id}) sync error:`, e.message);
+      results.push({ connectionId: conn.id, provider: conn.provider, error: e.message });
+    }
+  }
+  return results;
+};
+
 // --- VERCEL TOKEN HELPER ---
 const getVercelToken = async (tenantId) => {
   try {
     const results = await sql`
-      SELECT credentials_encrypted 
-      FROM storage_connections 
+      SELECT id, tenant_id, credentials_encrypted
+      FROM storage_connections
       WHERE tenant_id = ${tenantId} AND provider = 'vercel-blob' LIMIT 1
     `;
     if (results[0] && results[0].credentials_encrypted) {
       try {
-        const creds = JSON.parse(results[0].credentials_encrypted);
-        return creds.token;
+        const token = extractVercelToken(parseCreds(results[0]));
+        if (token) return token;
       } catch (e) { return null; }
     }
   } catch (e) {
@@ -163,7 +342,7 @@ const getVercelToken = async (tenantId) => {
 
 // --- GOOGLE TOKEN REFRESH HELPER ---
 const getValidGoogleToken = async (connection) => {
-  let creds = JSON.parse(connection.credentials_encrypted);
+  let creds = parseCreds(connection);
   const now = Date.now();
   
   // If token is still valid (with 5 min buffer), return it
@@ -287,106 +466,7 @@ app.get('/api/cloud/photos', authenticateToken, async (req, res) => {
     if (shouldSync) {
       console.log(`[Sync] Triggering storage synchronization for tenant ${tenantId}...`);
       
-      const connections = await sql`
-        SELECT id, provider, name, credentials_encrypted, folder_path 
-        FROM storage_connections 
-        WHERE tenant_id = ${tenantId} AND is_active = true
-      `;
-
-      for (const conn of connections) {
-        if (conn.provider === 'vercel-blob') {
-          try {
-            const creds = JSON.parse(conn.credentials_encrypted);
-            const rawToken = creds.token || '';
-            const match = rawToken.match(/(vercel_blob_[a-zA-Z0-9_]+)/);
-            const token = match ? match[1] : rawToken.trim();
-
-            if (token) {
-              let cursor;
-              do {
-                const url = new URL('https://blob.vercel-storage.com?v=1');
-                url.searchParams.set('limit', '1000');
-                if (cursor) url.searchParams.set('cursor', cursor);
-                if (conn.folder_path) url.searchParams.set('prefix', conn.folder_path);
-
-                const res = await fetch(url.toString(), {
-                  headers: {
-                    Authorization: `Bearer ${token}`,
-                    'x-api-version': '1',
-                  },
-                });
-                if (!res.ok) {
-                  const errorText = await res.text();
-                  console.error(`[Sync] Vercel list failed: ${res.status} - ${errorText}`);
-                  break;
-                }
-                const data = await res.json();
-                for (const blob of data.blobs || []) {
-                  const pathParts = blob.pathname.split('/').filter(Boolean);
-                  const name = pathParts.pop() || blob.pathname;
-                  const folder = pathParts.length > 0 ? pathParts[0] : (conn.name || 'Root');
-                  
-                  await sql`
-                    INSERT INTO files (
-                      id, tenant_id, connection_id, storage_key, storage_url, 
-                      name, content_type, size_bytes, folder, uploaded_at
-                    )
-                    VALUES (
-                      ${crypto.randomUUID()}, ${tenantId}, ${conn.id}, ${blob.pathname}, ${blob.url},
-                      ${name}, ${blob.contentType || 'application/octet-stream'}, ${blob.size || 0}, ${folder}, ${blob.uploadedAt || new Date().toISOString()}
-                    )
-                    ON CONFLICT (tenant_id, storage_key) DO UPDATE SET
-                      connection_id = EXCLUDED.connection_id,
-                      storage_url = EXCLUDED.storage_url,
-                      content_type = EXCLUDED.content_type,
-                      size_bytes = EXCLUDED.size_bytes,
-                      uploaded_at = EXCLUDED.uploaded_at
-                  `;
-                }
-                cursor = data.cursor;
-              } while (cursor);
-            }
-          } catch (e) {
-            console.error('[Sync] Vercel sync error:', e.message);
-          }
-        } else if (conn.provider === 'google-photos') {
-          try {
-            const decryptedToken = await getValidGoogleToken(conn);
-            if (decryptedToken) {
-              const res = await fetch('https://photoslibrary.googleapis.com/v1/mediaItems?pageSize=100', {
-                headers: {
-                  Authorization: `Bearer ${decryptedToken}`
-                }
-              });
-              if (res.ok) {
-                const data = await res.json();
-                for (const item of data.mediaItems || []) {
-                  const name = item.filename || `${item.id}.jpg`;
-                  const folder = conn.name || 'Google Photos';
-                  
-                  await sql`
-                    INSERT INTO files (
-                      id, tenant_id, connection_id, storage_key, storage_url, 
-                      name, content_type, size_bytes, folder, uploaded_at
-                    )
-                    VALUES (
-                      ${crypto.randomUUID()}, ${tenantId}, ${conn.id}, ${`google-photos/${item.id}`}, ${item.baseUrl},
-                      ${name}, ${item.mimeType || 'image/jpeg'}, 0, ${folder}, ${item.mediaMetadata?.creationTime || new Date().toISOString()}
-                    )
-                    ON CONFLICT (tenant_id, storage_key) DO UPDATE SET
-                      connection_id = EXCLUDED.connection_id,
-                      storage_url = EXCLUDED.storage_url,
-                      content_type = EXCLUDED.content_type,
-                      uploaded_at = EXCLUDED.uploaded_at
-                  `;
-                }
-              }
-            }
-          } catch (e) {
-            console.error('[Sync] Google Photos sync error:', e.message);
-          }
-        }
-      }
+      await syncTenantStorage(tenantId);
     }
     
     // Fetch all files for this tenant from the DB (Unified View)
@@ -416,6 +496,19 @@ app.get('/api/cloud/photos', authenticateToken, async (req, res) => {
   } catch (err) {
     console.error('Unified Gallery Error:', err);
     res.json([]);
+  }
+});
+
+// Lightweight sync trigger used by the web dashboard on load / refresh.
+app.post('/api/storage/sync', authenticateToken, async (req, res) => {
+  try {
+    const tenantId = req.user.tenantId;
+    if (!tenantId) return res.json({ results: [] });
+    const results = await syncTenantStorage(tenantId);
+    res.json({ results });
+  } catch (err) {
+    console.error('[Sync] /api/storage/sync failed:', err);
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -552,7 +645,7 @@ app.post('/api/files/upload', authenticateToken, async (req, res) => {
       const buffer = Buffer.from(base64Data, 'base64');
       // 2. Upload to Vercel Blob
     if (targetProviderId === 'vercel-blob') {
-      const creds = JSON.parse(targetConn.credentials_encrypted);
+      const creds = parseCreds(targetConn);
       const rawToken = creds.token || '';
       const match = rawToken.match(/(vercel_blob_[a-zA-Z0-9_]+)/);
       const token = match ? match[1] : rawToken.trim();
@@ -577,7 +670,7 @@ app.post('/api/files/upload', authenticateToken, async (req, res) => {
     } else if (targetProviderId === 'google-photos') {
       let creds;
       try {
-        creds = JSON.parse(targetConn.credentials_encrypted);
+        creds = parseCreds(targetConn);
       } catch (e) {
         throw new Error('Failed to parse Google credentials');
       }
@@ -733,7 +826,7 @@ app.post('/api/files/delete', authenticateToken, async (req, res) => {
       // 3. Delete from Provider
       if (targetConn && targetConn.provider === 'vercel-blob') {
         try {
-          const creds = JSON.parse(targetConn.credentials_encrypted);
+          const creds = parseCreds(targetConn);
           const rawToken = creds.token || '';
           const match = rawToken.match(/(vercel_blob_[a-zA-Z0-9_]+)/);
           const token = match ? match[1] : rawToken.trim();
@@ -780,7 +873,7 @@ app.post('/api/folders/create', authenticateToken, async (req, res) => {
     if (!targetConn) throw new Error('Provider not connected');
 
     if (provider === 'google-photos') {
-      const creds = JSON.parse(targetConn.credentials_encrypted);
+      const creds = parseCreds(targetConn);
       const token = creds.access_token || creds.token;
 
       console.log(`[FolderEngine] Creating Album "${name}" on Google Photos...`);
@@ -847,7 +940,7 @@ app.post('/api/files/transfer', authenticateToken, async (req, res) => {
       if (targetProviderId === 'vercel-blob') {
         let creds;
         try {
-          creds = JSON.parse(targetConn.credentials_encrypted);
+          creds = parseCreds(targetConn);
         } catch (e) {
           continue;
         }
@@ -876,7 +969,7 @@ app.post('/api/files/transfer', authenticateToken, async (req, res) => {
       } else if (targetProviderId === 'google-photos') {
         let creds;
         try {
-          creds = JSON.parse(targetConn.credentials_encrypted);
+          creds = parseCreds(targetConn);
         } catch (e) {
           continue;
         }

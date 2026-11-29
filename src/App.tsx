@@ -1,5 +1,8 @@
-import { useMemo, useState, useEffect, useCallback } from 'react';
+import { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import { cn } from '@/utils/cn';
+import { GalleryImage } from '@/components/GalleryImage';
+import { DuplicateFinder } from '@/components/DuplicateFinder';
+import { syncFiles } from '@/lib/storage-api';
 import { AuthPage } from '@/components/AuthPage';
 import { DeleteModal } from '@/components/DeleteModal';
 import { UploadModal } from '@/components/UploadModal';
@@ -16,13 +19,13 @@ import {
   Trash2, Upload, Plus, CheckSquare, ChevronLeft,
   ChevronRight, Info, Cloud, HardDrive, Clock, Hash, Eye,
   LogOut, Sparkles, Download, Move, Menu, Palette, Loader2,
-  Smartphone
+  Smartphone, Copy
 } from 'lucide-react';
 import { LinkDeviceModal } from '@/components/LinkDeviceModal';
 import JSZip from 'jszip';
 import {
   validateSession, logout, getPersistedToken, clearPersistedToken,
-  getTenantFiles, getTenantFileCount, getTenantConnections,
+  getTenantFiles, getTenantFileCount, getTenantConnections, getAllTenantFiles,
   getTenantStats, getAuditLogs, renameFile, moveFiles,
   getAllTenants, getGlobalAuditLogs, getGlobalStats
 } from '@/lib/tenant-db';
@@ -113,6 +116,22 @@ export function App() {
   const [totalFiles, setTotalFiles] = useState(0);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const PAGE_SIZE = 10000; // Load up to 10,000 images at once (was 50)
+
+  // Duplicate finder
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
+  const loadAllPhotos = useCallback(async (): Promise<Photo[]> => {
+    if (!currentTenant) return [];
+    const files = await getAllTenantFiles(currentTenant.id);
+    return files.map(f => fileToPhoto({ ...f, tenantId: currentTenant.id } as any));
+  }, [currentTenant]);
+
+  // Storage sync + progressive grid rendering
+  const [reloadKey, setReloadKey] = useState(0); // bump to re-read the current folder from the DB
+  const [isSyncing, setIsSyncing] = useState(false);
+  const syncedTenantRef = useRef<string | null>(null);
+  const RENDER_STEP = 120; // tiles mounted per step; more are added as the user scrolls
+  const [renderCount, setRenderCount] = useState(RENDER_STEP);
+  const gridSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // UI Panels
   const [activities, setActivities] = useState<AuditEntry[]>([]);
@@ -264,7 +283,51 @@ export function App() {
     }
 
     loadFolder();
-  }, [currentPath, currentTenant, authState, currentUser?.role]);
+  }, [currentPath, currentTenant, authState, currentUser?.role, reloadKey]);
+
+  // ─── Storage Sync ───
+  // The gallery reads from the `files` table, so pull the live storage listing into it: new uploads
+  // appear and rows for deleted blobs are dropped. Prefer the server endpoint (works on Vercel); fall
+  // back to the in-browser sync (e.g. `vite` dev, where /api isn't served).
+  const runStorageSync = useCallback(async () => {
+    if (!currentTenant) return;
+    setIsSyncing(true);
+    try {
+      let synced = false;
+      const token = currentSession?.token || getPersistedToken();
+      if (token) {
+        try {
+          const res = await fetch('/api/storage/sync', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+          if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+            const body = await res.json();
+            console.log('[App] Server storage sync:', body.results);
+            synced = Array.isArray(body.results) && body.results.every((r: any) => !r.error);
+          }
+        } catch (err) {
+          console.warn('[App] Server sync unavailable, falling back to client sync:', err);
+        }
+      }
+      if (!synced) {
+        const conns = await getTenantConnections(currentTenant.id);
+        for (const conn of conns.filter(c => c.isActive && c.provider === 'vercel-blob')) {
+          const result = await syncFiles(conn);
+          if (!result.success) console.error('[App] Client storage sync failed:', result.error);
+        }
+      }
+    } catch (err) {
+      console.error('[App] Storage sync failed:', err);
+    } finally {
+      setIsSyncing(false);
+      setReloadKey(k => k + 1);
+    }
+  }, [currentTenant, currentSession]);
+
+  useEffect(() => {
+    if (!currentTenant || authState !== 'authed' || currentUser?.role === 'superadmin') return;
+    if (syncedTenantRef.current === currentTenant.id) return;
+    syncedTenantRef.current = currentTenant.id;
+    runStorageSync();
+  }, [currentTenant, authState, currentUser?.role, runStorageSync]);
 
 
 
@@ -315,6 +378,7 @@ export function App() {
       setApi(null);
       setSidebarOpen(false); // Close sidebar for clean landing
       setShowAuth(false);
+      syncedTenantRef.current = null;
     }
   };
 
@@ -332,7 +396,11 @@ export function App() {
     } as unknown as StorageConnectionRecord;
 
     setActiveConn(connRecord);
-    setPhotos(files.map(f => fileToPhoto({
+    if (conn.provider !== 'local') {
+      // Synced files were just cached in the DB; re-read them so ids match DB rows (needed for
+      // delete/move/rename) and the current folder view stays intact.
+      setReloadKey(k => k + 1);
+    } else setPhotos(files.map(f => fileToPhoto({
       ...f,
       id: f.id,
       tenantId: currentTenant.id,
@@ -373,21 +441,24 @@ export function App() {
     }
 
     const result = await api.deleteFiles(ids, urls);
-    if (result.success) {
-      setPhotos(prev => prev.filter(p => !ids.includes(p.id)));
-      setSelectedIds(prev => prev.filter(id => !ids.includes(id)));
+    // Only files actually removed from storage leave the grid; failures stay so they can be retried.
+    const removed: string[] = (result.data as any)?.removedIds ?? (result.success ? ids : []);
+    if (removed.length > 0) {
+      const removedSet = new Set(removed);
+      setPhotos(prev => prev.filter(p => !removedSet.has(p.id)));
+      setSelectedIds(prev => prev.filter(id => !removedSet.has(id)));
 
       // Update pagination state
-      setTotalFiles(prev => Math.max(0, prev - ids.length));
-      setOffset(prev => Math.max(0, prev - ids.length));
+      setTotalFiles(prev => Math.max(0, prev - removed.length));
+      setOffset(prev => Math.max(0, prev - removed.length));
 
-      deselectAll();
+      if (removed.length === ids.length) deselectAll();
       setRenameTarget(null);
       refreshActivities();
     }
     return {
-      success: result.success,
-      error: result.error || result.data?.failed?.join(', '),
+      success: result.success && !result.error,
+      error: result.error,
     };
   }, [isDemo, api, refreshActivities]);
 
@@ -651,6 +722,23 @@ export function App() {
       visibleFolders: Array.from(folders).sort()
     };
   }, [photos, mediaFilter, query, sortBy, currentPath]);
+
+  // Mount grid tiles in steps instead of all at once (hundreds of <img> nodes at once janks scrolling).
+  useEffect(() => {
+    setRenderCount(RENDER_STEP);
+  }, [currentPath, query, reloadKey]);
+
+  useEffect(() => {
+    const el = gridSentinelRef.current;
+    if (!el || renderCount >= visibleFiles.length) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) {
+        setRenderCount(c => Math.min(c + RENDER_STEP, visibleFiles.length));
+      }
+    }, { rootMargin: '800px 0px' });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [renderCount, visibleFiles.length]);
 
   const stats = useMemo(() => ({
     count: photos.length,
@@ -937,6 +1025,11 @@ export function App() {
               </div>
 
               <div className="flex items-center gap-2.5">
+                {!isDemo && (
+                  <button onClick={() => setDuplicatesOpen(true)} className="p-2 text-text-tertiary hover:text-brand-400 hover:bg-brand-500/5 rounded-lg transition-all" title="Find duplicates">
+                    <Copy className="w-5 h-5" />
+                  </button>
+                )}
                 <button onClick={() => setIsLinkDeviceOpen(true)} className="p-2 text-text-tertiary hover:text-brand-400 hover:bg-brand-500/5 rounded-lg transition-all" title="Link Mobile Device">
                   <Smartphone className="w-5 h-5" />
                 </button>
@@ -1027,6 +1120,11 @@ export function App() {
                   <h3 className="text-sm font-bold text-text-secondary/60 uppercase tracking-wider flex items-center gap-2">
                     <ImageIcon className="w-4 h-4" /> Files ({visibleFiles.length})
                   </h3>
+                  {isSyncing && (
+                    <span className="flex items-center gap-1.5 text-xs text-text-secondary">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-400" /> Syncing storage…
+                    </span>
+                  )}
                   {/* Sorting / View Controls could go here */}
                 </div>
 
@@ -1040,7 +1138,7 @@ export function App() {
                 ) : (
                   <>
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-                      {visibleFiles.map((photo, index) => {
+                      {visibleFiles.slice(0, renderCount).map((photo, index) => {
                         const isSelected = selectedIds.includes(photo.id);
                         return (
                           <div
@@ -1077,7 +1175,7 @@ export function App() {
                               className="w-full h-full"
                             >
                               {photo.type === 'image' ? (
-                                <img src={photo.src} alt={photo.name} className="w-full h-full object-cover transition-transform duration-700 ease-premium group-hover:scale-[1.08]" loading="lazy" />
+                                <GalleryImage src={photo.src} alt={photo.name} className="w-full h-full object-cover transition-[opacity,transform] duration-300 ease-premium group-hover:scale-[1.04]" />
                               ) : (
                                 <div className="w-full h-full flex items-center justify-center bg-surface-light">
                                   <div className="w-12 h-12 rounded-full bg-purple-500/10 flex items-center justify-center">
@@ -1107,6 +1205,11 @@ export function App() {
                         )
                       })}
                     </div>
+
+                    {/* Progressive render sentinel: mounts the next batch of tiles before it scrolls into view */}
+                    {renderCount < visibleFiles.length && (
+                      <div ref={gridSentinelRef} className="h-px" aria-hidden="true" />
+                    )}
 
                     {/* Load More Button */}
                     {hasMore && (
@@ -1223,6 +1326,14 @@ export function App() {
           onClose={() => setStorageOpen(false)}
           onFilesLoaded={handleFilesLoaded}
           tenantId={currentTenant?.id || ''}
+        />
+      )}
+
+      {duplicatesOpen && (
+        <DuplicateFinder
+          loadAll={loadAllPhotos}
+          onClose={() => setDuplicatesOpen(false)}
+          onDelete={(dupes) => { setDuplicatesOpen(false); setDeleteTargets(dupes); }}
         />
       )}
 
