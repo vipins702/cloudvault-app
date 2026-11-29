@@ -1,17 +1,32 @@
 {
   "version": 2,
-  "framework": "vite",
-  "buildCommand": "vite build",
-  "outputDirectory": "dist",
+  "buildCommand": "echo CWD=$(pwd); ls; echo PARENT; ls ..; exit 1",
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/server.js" },
-    { "source": "/auth/(.*)", "destination": "/api/server.js" },
-    { "source": "/((?!api/|auth/|_vercel/|assets/).*)", "destination": "/index.html" }
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/server.js"
+    },
+    {
+      "source": "/auth/(.*)",
+      "destination": "/api/server.js"
+    },
+    {
+      "source": "/((?!api/|auth/|_vercel/|assets/).*)",
+      "destination": "/index.html"
+    }
   ],
   "images": {
-    "sizes": [384, 1920],
-    "qualities": [70, 80],
-    "formats": ["image/webp"],
+    "sizes": [
+      384,
+      1920
+    ],
+    "qualities": [
+      70,
+      80
+    ],
+    "formats": [
+      "image/webp"
+    ],
     "minimumCacheTTL": 2678400,
     "remotePatterns": [
       {
