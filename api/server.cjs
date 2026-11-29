@@ -44,7 +44,7 @@ app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
 // --- VERCEL BLOB CORS PROXY ROUTE ---
-app.all('/api/vercel-blob*', async (req, res) => {
+app.all(/^\/api\/vercel-blob(\/.*)?$/,async (req, res) => {
   try {
     const pathSuffix = req.path.replace(/^\/api\/vercel-blob/, '');
     const queryString = new URLSearchParams(req.query).toString();
