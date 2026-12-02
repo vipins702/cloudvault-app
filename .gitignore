@@ -32,3 +32,9 @@ yarn-error.log*
 # IDEs
 .vscode
 .idea
+
+# local tooling / build outputs
+venv/
+scripts/__pycache__/
+output/*.mp4
+!output/DDLJ_LoveStory_Reel_9x16_share.mp4
